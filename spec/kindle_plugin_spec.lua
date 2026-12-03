@@ -191,6 +191,48 @@ describe("KindlePlugin", function()
         assert.is_truthy(info.text:match("refresh failed"))
     end)
 
+    it("saves a complete Send to Kindle account and rejects a partial one", function()
+        local instance = newPlugin()
+        local HelperClient = require("lua/helper_client")
+        local sent
+        HelperClient.sendToKindle = function(_, path, account)
+            sent = { path = path, account = account }
+            return { ok = true, filename = "book.epub" }
+        end
+
+        UIManager:_reset()
+        instance:sendEpubToKindle("/books/book.epub")
+        local info = UIManager._shown_widgets[#UIManager._shown_widgets]
+        assert.is_truthy(info.text:find("Set up Send to Kindle", 1, true))
+        assert.is_nil(sent)
+
+        instance:configureSendToKindle()
+        local dialog = UIManager._shown_widgets[#UIManager._shown_widgets]
+        dialog.getFields = function()
+            return { "me@example.com", "", "me@kindle.com", "smtp.example.com", "587" }
+        end
+        dialog.buttons[1][2].callback()
+        assert.equals("", instance.settings.send_to_kindle_sender)
+
+        dialog.getFields = function()
+            return { "me@example.com", "app-password", "me@kindle.com", "smtp.example.com", "587" }
+        end
+        dialog.buttons[1][2].callback()
+        assert.equals("me@example.com", instance.settings.send_to_kindle_sender)
+        assert.equals("587", instance.settings.send_to_kindle_smtp_port)
+
+        UIManager:_reset()
+        instance:sendEpubToKindle("/books/notes.txt")
+        info = UIManager._shown_widgets[#UIManager._shown_widgets]
+        assert.is_truthy(info.text:find("Only EPUB", 1, true))
+        assert.is_nil(sent)
+
+        instance:sendEpubToKindle("/books/book.epub")
+        assert.equals("/books/book.epub", sent.path)
+        assert.equals("app-password", sent.account.password)
+        assert.equals("me@kindle.com", sent.account.kindle_email)
+    end)
+
     it("keeps the menu available while the library view is disabled", function()
         local instance = newPlugin({ enable_virtual_library = false })
         instance.ui = { document = nil }

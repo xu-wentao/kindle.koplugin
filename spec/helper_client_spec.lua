@@ -361,4 +361,52 @@ describe("HelperClient", function()
             assert.is_true(result.ok)
         end)
     end)
+
+    describe("sendToKindle", function()
+        it("passes the account to the helper without logging the password", function()
+            local logged = {}
+            local logger = require("logger")
+            local original = logger.info
+            logger.info = function(...)
+                logged[#logged + 1] = table.concat({ ... }, " ")
+            end
+            local captured
+            local client = HelperClient:new({
+                runner = function(args)
+                    captured = args
+                    return { ok = true, filename = "book.epub" }
+                end,
+            })
+
+            local result = client:sendToKindle("/books/book.epub", {
+                sender = "me@example.com",
+                password = "app-password",
+                kindle_email = "me@kindle.com",
+                smtp_host = "smtp.example.com",
+                smtp_port = 587,
+            })
+            logger.info = original
+
+            assert.is_true(result.ok)
+            assert.same({
+                client:getBinaryPath(),
+                "send-to-kindle",
+                "--input",
+                "/books/book.epub",
+                "--sender",
+                "me@example.com",
+                "--password",
+                "app-password",
+                "--kindle-email",
+                "me@kindle.com",
+                "--smtp-host",
+                "smtp.example.com",
+                "--smtp-port",
+                "587",
+            }, captured)
+            for _, line in ipairs(logged) do
+                assert.is_nil(line:find("app-password", 1, true))
+            end
+        end)
+    end)
 end)

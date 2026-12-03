@@ -7,6 +7,7 @@ local Device = require("device")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Dispatcher = require("dispatcher")
 local InfoMessage = require("ui/widget/infomessage")
+local MultiInputDialog = require("ui/widget/multiinputdialog")
 local PathChooser = require("ui/widget/pathchooser")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
@@ -61,6 +62,11 @@ local default_settings = {
     sync_from_kindle_older = SYNC_DIRECTION.NEVER,
     sync_to_kindle_newer = SYNC_DIRECTION.SILENT,
     sync_to_kindle_older = SYNC_DIRECTION.NEVER,
+    send_to_kindle_sender = "",
+    send_to_kindle_password = "",
+    send_to_kindle_address = "",
+    send_to_kindle_smtp_host = "",
+    send_to_kindle_smtp_port = "587",
 }
 
 local helper_client = HelperClient:new()
@@ -124,12 +130,14 @@ function KindlePlugin:init()
         OpenFileExt:init(virtual_library, cache_manager)
         OpenFileExt:apply()
     end
+    if self.ui and not self.ui.document then
+        kindle_library:setUI(self.ui)
+        local FileChooser = require("ui/widget/filechooser")
+        FileChooserExt:init(virtual_library, kindle_library, self)
+        FileChooserExt:apply(FileChooser)
+    end
     if self.settings.enable_virtual_library ~= false then
         if self.ui and not self.ui.document then
-            kindle_library:setUI(self.ui)
-            local FileChooser = require("ui/widget/filechooser")
-            FileChooserExt:init(virtual_library, kindle_library)
-            FileChooserExt:apply(FileChooser)
             local return_request = kindle_library:takeReturnToLibraryRequest()
             if return_request then
                 local filemanager_ui = self.ui
@@ -862,6 +870,118 @@ function KindlePlugin:createCacheInfoMenuItem()
     }
 end
 
+--- Returns the saved SMTP account, or nil when setup is incomplete.
+function KindlePlugin:sendToKindleAccount()
+    local settings = self.settings
+    local sender = settings.send_to_kindle_sender
+    local password = settings.send_to_kindle_password
+    local address = settings.send_to_kindle_address
+    local host = settings.send_to_kindle_smtp_host
+    local port = tonumber(settings.send_to_kindle_smtp_port)
+    if sender == "" or password == "" or address == "" or host == "" or not port then
+        return nil
+    end
+    return {
+        sender = sender,
+        password = password,
+        kindle_email = address,
+        smtp_host = host,
+        smtp_port = port,
+    }
+end
+
+--- Asks for the approved sender, its SMTP login, and the Kindle address.
+function KindlePlugin:configureSendToKindle()
+    local settings = self.settings
+    local dialog
+    dialog = MultiInputDialog:new({
+        title = _("Send to Kindle"),
+        fields = {
+            {
+                text = settings.send_to_kindle_sender,
+                hint = _("Approved sender email"),
+            },
+            {
+                text = settings.send_to_kindle_password,
+                hint = _("SMTP password or app password"),
+                text_type = "password",
+            },
+            {
+                text = settings.send_to_kindle_address,
+                hint = _("Send to Kindle email"),
+            },
+            {
+                text = settings.send_to_kindle_smtp_host,
+                hint = _("SMTP host"),
+            },
+            {
+                text = settings.send_to_kindle_smtp_port,
+                hint = _("SMTP port"),
+            },
+        },
+        buttons = {
+            {
+                {
+                    text = _("Cancel"),
+                    id = "close",
+                    callback = function()
+                        UIManager:close(dialog)
+                    end,
+                },
+                {
+                    text = _("Save"),
+                    callback = function()
+                        local fields = dialog:getFields()
+                        local port = tonumber(fields[5])
+                        if fields[1] == "" or fields[2] == "" or fields[3] == "" or fields[4] == "" or not port or port <= 0 or port > 65535 then
+                            self:showInfo(_("Enter the sender, password, Kindle email, SMTP host, and a valid port."))
+                            return
+                        end
+                        settings.send_to_kindle_sender = fields[1]
+                        settings.send_to_kindle_password = fields[2]
+                        settings.send_to_kindle_address = fields[3]
+                        settings.send_to_kindle_smtp_host = fields[4]
+                        settings.send_to_kindle_smtp_port = tostring(port)
+                        self:saveSettings()
+                        UIManager:close(dialog)
+                        self:showInfo(_("Send to Kindle account saved."), 2)
+                    end,
+                },
+            },
+        },
+    })
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+--- Sends one EPUB through the configured account.
+function KindlePlugin:sendEpubToKindle(path)
+    if not path or path:lower():sub(-5) ~= ".epub" then
+        self:showInfo(_("Only EPUB files can be sent to Kindle."))
+        return
+    end
+    local account = self:sendToKindleAccount()
+    if not account then
+        self:showInfo(_("Set up Send to Kindle in the Kindle Library menu first."))
+        return
+    end
+    local result, err = helper_client:sendToKindle(path, account)
+    if result and result.ok then
+        self:showInfo(_("EPUB sent. It will appear in your Kindle library after Amazon delivers it."), 4)
+        return
+    end
+    self:showInfo(_("Send to Kindle failed:\n") .. ((result and result.message) or err or _("unknown error")))
+end
+
+function KindlePlugin:createSendToKindleMenuItem()
+    return {
+        text = _("Send to Kindle account"),
+        callback = function()
+            self:configureSendToKindle()
+        end,
+    }
+end
+
 --- Creates about menu item showing library statistics.
 --- @return table: Menu item configuration.
 function KindlePlugin:createAboutMenuItem()
@@ -969,6 +1089,7 @@ function KindlePlugin:addToMainMenu(menu_items)
         self:createManualSyncMenuItem(),
         self:createSyncBehaviorMenuItem(),
         self:createCacheInfoMenuItem(),
+        self:createSendToKindleMenuItem(),
         self:createAboutMenuItem(),
     }
 

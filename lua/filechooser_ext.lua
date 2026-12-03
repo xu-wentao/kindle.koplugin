@@ -1,5 +1,7 @@
 local Device = require("device")
+local UIManager = require("ui/uimanager")
 local logger = require("logger")
+local _ = require("gettext")
 
 -- Catalog data and navigation only. FileManager keeps its own FileChooser,
 -- real directory path, row builder, dialogs, and whichever renderer is active.
@@ -35,9 +37,10 @@ local function findInsertPosition(item_table)
     return #item_table + 1
 end
 
-function FileChooserExt:init(virtual_library, kindle_library)
+function FileChooserExt:init(virtual_library, kindle_library, plugin)
     self.virtual_library = virtual_library
     self.kindle_library = kindle_library
+    self.plugin = plugin
 end
 
 function FileChooserExt:attach(file_chooser, FileChooser)
@@ -182,7 +185,20 @@ function FileChooserExt:apply(FileChooser)
     end
 
     FileManager:addFileDialogButtons("kindle_library", function(file, is_file)
-        return self.kindle_library:fileDialogButtons(file, is_file)
+        local buttons = self.kindle_library:fileDialogButtons(file, is_file)
+        local plugin = self.plugin
+        local chooser = self.kindle_library.ui and self.kindle_library.ui.file_chooser
+        if plugin and chooser and is_file and type(file) == "string" and file:lower():sub(-5) == ".epub" then
+            buttons = buttons or {}
+            table.insert(buttons, {
+                text = _("Send to Kindle"),
+                callback = function()
+                    UIManager:close(chooser.file_dialog)
+                    plugin:sendEpubToKindle(file)
+                end,
+            })
+        end
+        return buttons
     end)
     self.applied = true
     local ui = self.kindle_library.ui

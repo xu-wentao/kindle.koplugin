@@ -10,6 +10,9 @@ import argparse
 import base64
 import json
 import os
+import smtplib
+import ssl
+from email.message import EmailMessage
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -314,6 +317,68 @@ def cmd_translate_native_positions(args):
         }, code=1)
 
 
+def send_epub_to_kindle(epub_path, sender, password, kindle_email,
+                         smtp_host, smtp_port):
+    """Mail one EPUB to a Send to Kindle address.
+
+    Amazon only accepts mail from an address on the account's approved
+    personal-document list, and the subject asks it to convert the book.
+    """
+    path = Path(epub_path)
+    if path.suffix.lower() != ".epub" or not path.is_file():
+        raise ValueError("only an existing EPUB file can be sent")
+    size = path.stat().st_size
+    if size <= 0 or size > 50 * 1024 * 1024:
+        raise ValueError("EPUB must be between 1 byte and 50 MB")
+    for value, label in ((sender, "sender"), (kindle_email, "Kindle email"),
+                         (smtp_host, "SMTP host")):
+        if not value or any(char in value for char in "\r\n"):
+            raise ValueError(label + " is missing or invalid")
+    if not password:
+        raise ValueError("SMTP password is missing")
+    port = int(smtp_port)
+    if port <= 0 or port > 65535:
+        raise ValueError("SMTP port is invalid")
+
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = kindle_email
+    message["Subject"] = "Convert"
+    message.set_content("Sent from KOReader.")
+    message.add_attachment(
+        path.read_bytes(),
+        maintype="application",
+        subtype="epub+zip",
+        filename=path.name,
+    )
+    context = ssl.create_default_context()
+    with smtplib.SMTP(smtp_host, port, timeout=60) as server:
+        server.starttls(context=context)
+        server.login(sender, password)
+        server.send_message(message)
+    return path.name, size
+
+
+def cmd_send_to_kindle(args):
+    try:
+        filename, size = send_epub_to_kindle(
+            args.input, args.sender, args.password, args.kindle_email,
+            args.smtp_host, args.smtp_port)
+        exit_json({
+            "version": VERSION,
+            "ok": True,
+            "filename": filename,
+            "bytes": size,
+        })
+    except (OSError, smtplib.SMTPException, ssl.SSLError, ValueError) as error:
+        exit_json({
+            "version": VERSION,
+            "ok": False,
+            "code": "send_to_kindle",
+            "message": str(error),
+        }, code=1)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="kindle-helper")
     sub = parser.add_subparsers(dest="command")
@@ -341,6 +406,14 @@ def main():
     p_extract.add_argument("--plugin-dir", default="",
                            help="plugin directory containing lib/ helpers")
 
+    p_send = sub.add_parser("send-to-kindle")
+    p_send.add_argument("--input", required=True)
+    p_send.add_argument("--sender", required=True)
+    p_send.add_argument("--password", required=True)
+    p_send.add_argument("--kindle-email", required=True)
+    p_send.add_argument("--smtp-host", required=True)
+    p_send.add_argument("--smtp-port", required=True, type=int)
+
     args = parser.parse_args()
 
     if args.command is None:
@@ -352,6 +425,7 @@ def main():
         "translate-positions": cmd_translate_positions,
         "translate-native-positions": cmd_translate_native_positions,
         "extract-key": cmd_extract_key,
+        "send-to-kindle": cmd_send_to_kindle,
     }
 
     dispatch[args.command](args)

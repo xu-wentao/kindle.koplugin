@@ -586,6 +586,38 @@ end
 --- @param kfx_path string: Path to the KFX file.
 --- @return table|nil: Result table, or nil on error.
 --- @return string|nil: Error message if result is nil.
+--- Sends one local EPUB to a Send to Kindle address.
+--- The password is a process argument and is never logged.
+--- @param epub_path string
+--- @param mail table: sender, password, kindle_email, smtp_host, smtp_port
+--- @return table|nil, string|nil
+function HelperClient:sendToKindle(epub_path, mail)
+    mail = mail or {}
+    logger.info("KindlePlugin: sending", epub_path, "to Kindle from", mail.sender)
+    local result, err = self:_run({
+        self:getBinaryPath(),
+        "send-to-kindle",
+        "--input",
+        epub_path,
+        "--sender",
+        mail.sender or "",
+        "--password",
+        mail.password or "",
+        "--kindle-email",
+        mail.kindle_email or "",
+        "--smtp-host",
+        mail.smtp_host or "",
+        "--smtp-port",
+        tostring(mail.smtp_port or ""),
+    })
+    if result and result.ok then
+        logger.info("KindlePlugin: sent", result.filename, "to Kindle")
+    else
+        logger.warn("KindlePlugin: Send to Kindle failed:", result and result.message or err)
+    end
+    return result, err
+end
+
 function HelperClient:extractBookKey(kfx_path)
     local cache_dir = self.settings.cache_dir or ""
     logger.info("KindlePlugin: extracting key for", kfx_path)
