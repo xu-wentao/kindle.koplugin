@@ -1,0 +1,203 @@
+.gitignore
+  s_787f414155b294::t_24fcd10b312c2b 6
+Dockerfile.test
+  s_787f414155b294::t_6dcfe8bcb9b139 4-7,15-16,20,22,24-32
+lua/cache_manager.lua
+  s_787f414155b294::t_96db00524d620f 6-7,11,69,85,91,96-100,112,138,151-164,166,172-175,179-185,187,192-200,215-216,219,236-238
+lua/helper_client.lua
+  s_787f414155b294::t_f3862b3792a08a 57-198,200,210-223,225-226,229-234,238-242,254,265,280,284
+lua/lib/position_map.lua
+  s_787f414155b294::t_6c5225bb9c6c2c 3-4,22-25,27-32,34,36-45,47-50,52-55,87-89,93-95,125-131,148-152,155,159-163,165-167,169-171,173-175,178-180,182,185-186,190-193,195-203,208-211,213-215,219-220,223-224,226,228,232-241
+lua/open_file_ext.lua
+  s_787f414155b294::t_8a4f8b8567328a 4,72-119,121-123,145-157
+lua/virtual_library.lua
+  s_787f414155b294::t_73139bda0a175e 168,182
+native/jxrlib/build.sh
+  s_787f414155b294::t_c5080f7b9e4542 1-68
+native/jxrlib/decode.c
+  s_787f414155b294::t_673fa8ab137888 1-163
+native/jxrlib/third_party/jxrlib/LICENSE
+  s_787f414155b294::t_c0ac71305bbfd1 1-25
+native/jxrlib/third_party/jxrlib/Makefile
+  s_787f414155b294::t_70c0f75108c2fe 1-215
+native/jxrlib/third_party/jxrlib/README.md
+  s_787f414155b294::t_43103376736fb3 1-113
+native/jxrlib/third_party/jxrlib/common/include/guiddef.h
+  s_787f414155b294::t_c06a29cc2ce9bc 1-237
+native/jxrlib/third_party/jxrlib/common/include/wmsal.h
+  s_787f414155b294::t_66fb5f9e20d478 1-757
+native/jxrlib/third_party/jxrlib/common/include/wmspecstring.h
+  s_787f414155b294::t_57f9f805764d32 1-342
+native/jxrlib/third_party/jxrlib/common/include/wmspecstrings_adt.h
+  s_787f414155b294::t_584bbb5fc03439 1-71
+native/jxrlib/third_party/jxrlib/common/include/wmspecstrings_strict.h
+  s_787f414155b294::t_f3230302dccdb2 1-1096
+native/jxrlib/third_party/jxrlib/common/include/wmspecstrings_undef.h
+  s_787f414155b294::t_176220853c7310 1-406
+native/jxrlib/third_party/jxrlib/image/decode/JXRTranscode.c
+  s_787f414155b294::t_35c4ef0d992f48 1-991
+native/jxrlib/third_party/jxrlib/image/decode/decode.c
+  s_787f414155b294::t_1c6d536a00e618 1-201
+native/jxrlib/third_party/jxrlib/image/decode/decode.h
+  s_787f414155b294::t_6efcdf33366c47 1-145
+native/jxrlib/third_party/jxrlib/image/decode/postprocess.c
+  s_787f414155b294::t_0eb41857ccbbff 1-288
+native/jxrlib/third_party/jxrlib/image/decode/segdec.c
+  s_787f414155b294::t_dec84e569113c9 1-1223
+native/jxrlib/third_party/jxrlib/image/decode/strInvTransform.c
+  s_787f414155b294::t_d53be6930a9500 1-1903
+native/jxrlib/third_party/jxrlib/image/decode/strPredQuantDec.c
+  s_787f414155b294::t_89b56ed99779e3 1-544
+native/jxrlib/third_party/jxrlib/image/decode/strdec.c
+  s_787f414155b294::t_c7932e926da2f4 1-3838
+native/jxrlib/third_party/jxrlib/image/decode/strdec_x86.c
+  s_787f414155b294::t_61b31872678724 1-1640
+native/jxrlib/third_party/jxrlib/image/encode/encode.c
+  s_787f414155b294::t_e8c211b131b1fe 1-144
+native/jxrlib/third_party/jxrlib/image/encode/encode.h
+  s_787f414155b294::t_a4de9461e25225 1-113
+native/jxrlib/third_party/jxrlib/image/encode/segenc.c
+  s_787f414155b294::t_47b643fba230ca 1-1186
+native/jxrlib/third_party/jxrlib/image/encode/strFwdTransform.c
+  s_787f414155b294::t_91999db037a1ea 1-1111
+native/jxrlib/third_party/jxrlib/image/encode/strPredQuantEnc.c
+  s_787f414155b294::t_7017e212c2b15b 1-511
+native/jxrlib/third_party/jxrlib/image/encode/strenc.c
+  s_787f414155b294::t_128b5a3d9bbe2d 1-2370
+native/jxrlib/third_party/jxrlib/image/encode/strenc_x86.c
+  s_787f414155b294::t_2f156c7a10f510 1-409
+native/jxrlib/third_party/jxrlib/image/sys/adapthuff.c
+  s_787f414155b294::t_551d4bb413b84a 1-511
+native/jxrlib/third_party/jxrlib/image/sys/ansi.h
+  s_787f414155b294::t_87b3761378ed30 1-61
+native/jxrlib/third_party/jxrlib/image/sys/common.h
+  s_787f414155b294::t_c1674c4c2c2fdd 1-133
+native/jxrlib/third_party/jxrlib/image/sys/image.c
+  s_787f414155b294::t_2f641c113758d6 1-183
+native/jxrlib/third_party/jxrlib/image/sys/perfTimer.h
+  s_787f414155b294::t_1fee5c30acb223 1-115
+native/jxrlib/third_party/jxrlib/image/sys/perfTimerANSI.c
+  s_787f414155b294::t_bbb12810da585a 1-274
+native/jxrlib/third_party/jxrlib/image/sys/strPredQuant.c
+  s_787f414155b294::t_2273750037a04f 1-306
+native/jxrlib/third_party/jxrlib/image/sys/strTransform.c
+  s_787f414155b294::t_2a8c9aee25b38f 1-85
+native/jxrlib/third_party/jxrlib/image/sys/strTransform.h
+  s_787f414155b294::t_e1020603e3e733 1-50
+native/jxrlib/third_party/jxrlib/image/sys/strcodec.c
+  s_787f414155b294::t_2901a1ae91fb60 1-1256
+native/jxrlib/third_party/jxrlib/image/sys/strcodec.h
+  s_787f414155b294::t_3511993bd175a9 1-688
+native/jxrlib/third_party/jxrlib/image/sys/windowsmediaphoto.h
+  s_787f414155b294::t_95b5b2c8cb80a1 1-513
+native/jxrlib/third_party/jxrlib/image/sys/xplatform_image.h
+  s_787f414155b294::t_8a542ab9ab5885 1-84
+native/jxrlib/third_party/jxrlib/image/vc11projects/CommonLib_vc11.vcxproj
+  s_787f414155b294::t_b26976fc5d7bc8 1-191
+native/jxrlib/third_party/jxrlib/image/vc11projects/DecodeLib_vc11.vcxproj
+  s_787f414155b294::t_1b22695c32e866 1-185
+native/jxrlib/third_party/jxrlib/image/vc11projects/EncodeLib_vc11.vcxproj
+  s_787f414155b294::t_b42fc6d56cce75 1-183
+native/jxrlib/third_party/jxrlib/image/vc12projects/CommonLib_vc12.vcxproj
+  s_787f414155b294::t_2edd7c881137be 1-191
+native/jxrlib/third_party/jxrlib/image/vc12projects/DecodeLib_vc12.vcxproj
+  s_787f414155b294::t_143145b59b7ce7 1-185
+native/jxrlib/third_party/jxrlib/image/vc12projects/EncodeLib_vc12.vcxproj
+  s_787f414155b294::t_377a339ac6a888 1-183
+native/jxrlib/third_party/jxrlib/image/vc14projects/CommonLib_vc14.vcxproj
+  s_787f414155b294::t_d06e518d85292f 1-191
+native/jxrlib/third_party/jxrlib/image/vc14projects/DecodeLib_vc14.vcxproj
+  s_787f414155b294::t_7366d3c3bd9242 1-185
+native/jxrlib/third_party/jxrlib/image/vc14projects/EncodeLib_vc14.vcxproj
+  s_787f414155b294::t_92567d22a6caab 1-183
+native/jxrlib/third_party/jxrlib/image/x86/x86.h
+  s_787f414155b294::t_da57c2ef9146a3 1-58
+native/jxrlib/third_party/jxrlib/jxrgluelib/JXRGlue.c
+  s_787f414155b294::t_3b1fbb06197073 1-934
+native/jxrlib/third_party/jxrlib/jxrgluelib/JXRGlue.h
+  s_787f414155b294::t_ac71daaa40d92d 1-642
+native/jxrlib/third_party/jxrlib/jxrgluelib/JXRGlueJxr.c
+  s_787f414155b294::t_adb68743bdc26c 1-2307
+native/jxrlib/third_party/jxrlib/jxrgluelib/JXRGlueLib_vc11.vcxproj
+  s_787f414155b294::t_d32e87407f255e 1-178
+native/jxrlib/third_party/jxrlib/jxrgluelib/JXRGlueLib_vc12.vcxproj
+  s_787f414155b294::t_958dc8b6ff75a3 1-178
+native/jxrlib/third_party/jxrlib/jxrgluelib/JXRGlueLib_vc14.vcxproj
+  s_787f414155b294::t_bda1a83140e603 1-178
+native/jxrlib/third_party/jxrlib/jxrgluelib/JXRGluePFC.c
+  s_787f414155b294::t_e151a23af8a21f 1-2338
+native/jxrlib/third_party/jxrlib/jxrgluelib/JXRMeta.c
+  s_787f414155b294::t_42cb43b8492c2e 1-924
+native/jxrlib/third_party/jxrlib/jxrgluelib/JXRMeta.h
+  s_787f414155b294::t_ed9f320908348d 1-258
+native/jxrlib/third_party/jxrlib/jxrtestlib/JXRTest.c
+  s_787f414155b294::t_ba58bac587b27b 1-315
+native/jxrlib/third_party/jxrlib/jxrtestlib/JXRTest.h
+  s_787f414155b294::t_c2c78a25cfefba 1-164
+native/jxrlib/third_party/jxrlib/jxrtestlib/JXRTestBmp.c
+  s_787f414155b294::t_cc07ee74b4d71c 1-398
+native/jxrlib/third_party/jxrlib/jxrtestlib/JXRTestHdr.c
+  s_787f414155b294::t_50d2cf2472e04d 1-242
+native/jxrlib/third_party/jxrlib/jxrtestlib/JXRTestLib_vc11.vcxproj
+  s_787f414155b294::t_802d3c7267e5df 1-179
+native/jxrlib/third_party/jxrlib/jxrtestlib/JXRTestLib_vc12.vcxproj
+  s_787f414155b294::t_89be339d08447e 1-179
+native/jxrlib/third_party/jxrlib/jxrtestlib/JXRTestLib_vc14.vcxproj
+  s_787f414155b294::t_a35c6e1efc674a 1-179
+native/jxrlib/third_party/jxrlib/jxrtestlib/JXRTestPnm.c
+  s_787f414155b294::t_b3d15dac6bb975 1-331
+native/jxrlib/third_party/jxrlib/jxrtestlib/JXRTestTif.c
+  s_787f414155b294::t_5acdfbb258da45 1-936
+native/jxrlib/third_party/jxrlib/jxrtestlib/JXRTestYUV.c
+  s_787f414155b294::t_942602b814ab93 1-723
+native/jxrlib/third_party/jxrlib/libjxr.pc.in
+  s_787f414155b294::t_324ad6686e3944 1-12
+python/kfx_position_adapter.py
+  s_787f414155b294::t_c91218f249a8eb 23-35,58
+python/kfx_stream/__init__.py
+  s_787f414155b294::t_c5a25ebc862767 1-9
+python/kfx_stream/convert.py
+  s_787f414155b294::t_11f809e03a59fa 1-315
+python/kfx_stream/index.py
+  s_787f414155b294::t_2a759a92109585 1-158
+python/kfx_stream/jxr.py
+  s_787f414155b294::t_78518dd7175913 1-87
+python/kindle_helper.py
+  s_787f414155b294::t_73818ab341177e 4-6,13,15,33,98-99,133-177,186,189-210,214-215
+python/position_map.py
+  s_787f414155b294::t_ebf14128b42382 5-7,24,27,65-71,95-96,98-105,107-110,112-113,116,120-121,125-132,134-137,141-143,156-202
+python/tests/test_kfx_stream.py
+  s_787f414155b294::t_db1459b109a2ca 1-180
+python/tests/test_kindle_helper_drm.py
+  s_787f414155b294::t_af0779213220a3 5,10,79-86,89-96,101-103
+python/tests/test_position_map.py
+  s_787f414155b294::t_85381a08c112a9 1,4,15,96-114
+python_build.sh
+  s_787f414155b294::t_99115eb40a7ef6 18-19,139,141,180,193-208,346,369-370,372,376-396
+spec/cache_manager_spec.lua
+  s_787f414155b294::t_b88a563333cc13 149,157,162,181,189,220,228,250,259,274-277,375-376,380,388,398-399,404,413
+spec/helper_client_spec.lua
+  s_787f414155b294::t_9dabed8ae1ce79 33,47-48,60,62,64,97-142
+spec/open_file_ext_spec.lua
+  s_787f414155b294::t_322a8201bfde29 32-45,64-117
+spec/position_map_spec.lua
+  s_787f414155b294::t_faf241a48524be 5-6,9-21,25,27,29,32-34,37-40,43-44,46-49,52-60,63-67,70-75,78-81,83-84
+spec/test_helper.lua
+  s_787f414155b294::t_1e84e524727cc7 266-294
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.14",
+  "base_commit_sha": "f1e94f165f6ccf64f9966d7116ed2d14043b3fb5",
+  "prompts": {},
+  "sessions": {
+    "s_787f414155b294": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "36d565c4-8f90-4313-a662-039e76a6c062",
+        "model": "unknown"
+      },
+      "human_author": "xuwentao <cutenear1993@yahoo.com>"
+    }
+  }
+}
