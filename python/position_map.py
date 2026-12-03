@@ -2,8 +2,9 @@
 
 The runtime translators used to re-parse the generated EPUB on every sync to
 recover the data-kfx anchors that conversion itself injected. This module
-flattens that layout into one JSON sidecar so sync-time translation is a pure
-table lookup (done in Lua on the device, with no interpreter spawn).
+indexes that layout in a SQLite sidecar so Lua can translate a single position
+without loading the rest of the book or spawning the helper. The JSON builder
+is retained for offline comparisons.
 
 Layout produced per spine document (fragment), in spine order so fragment
 indexes match KOReader's DocFragment[i] steps:
@@ -20,8 +21,10 @@ and adds the character offset inside the anchor; reverse translation searches
 the anchor's ``nodes`` for the covering text node and rebuilds the XPointer.
 """
 
+from contextlib import closing
 import json
 import posixpath
+import sqlite3
 import zipfile
 from xml.etree import ElementTree
 
@@ -59,15 +62,13 @@ def _read_spine(epub):
     return spine
 
 
-def _element_step(element, parent):
-    name = _local_name(element.tag)
-    index = 1
-    for sibling in list(parent):
-        if sibling is element:
-            break
-        if _local_name(sibling.tag) == name:
-            index += 1
-    return name if index == 1 else "%s[%d]" % (name, index)
+def _children_with_steps(parent):
+    counts = {}
+    for child in parent:
+        name = _local_name(child.tag)
+        index = counts.get(name, 0) + 1
+        counts[name] = index
+        yield child, name if index == 1 else "%s[%d]" % (name, index)
 
 
 def _walk(element, path, anchor_idx, base, elements, anchors):
@@ -91,85 +92,55 @@ def _walk(element, path, anchor_idx, base, elements, anchors):
 
     anchor = anchors[anchor_idx - 1] if anchor_idx else None
 
-    # XPointer text() indexes count only the text nodes that exist; a missing
-    # tail is not a node, but an empty-string text or tail is.
-    node_lengths = []
-    if element.text is not None:
-        node_lengths.append(len(element.text))
-    for child in list(element):
-        if child.tail is not None:
-            node_lengths.append(len(child.tail))
-
-    entry = {"a": anchor_idx, "s": base, "l": node_lengths}
-    elements[path] = entry
+    # XPointer text() indexes count only the text and tails that actually exist.
+    node_index = int(element.text is not None)
     total = len(element.text or "")
-    if anchor is not None and element.text is not None:
-        anchor["nodes"].append(
-            {"p": path, "n": 1, "c": base, "v": len(element.text)})
+    node_lengths = [total] if node_index else []
+    if elements is not None:
+        elements[path] = {"a": anchor_idx, "s": base, "l": node_lengths}
+    if anchor is not None and node_index:
+        anchor["nodes"].append({"p": path, "n": node_index, "c": base, "v": total})
 
-    cursor = base + total
-    child_position = 0
-    for child in list(element):
-        child_position += 1
-        child_path = (path + "/" if path else "") + _element_step(child, element)
-        subtree = _walk(child, child_path, anchor_idx, cursor, elements, anchors)
-        total += subtree
-        cursor += subtree
+    for child, step in _children_with_steps(element):
+        total += _walk(child, path + "/" + step, anchor_idx, base + total, elements, anchors)
         if child.tail is not None:
+            node_index += 1
+            length = len(child.tail)
+            if elements is not None:
+                node_lengths.append(length)
             if anchor is not None:
-                anchor["nodes"].append({
-                    "p": path,
-                    "n": _tail_index_for(element, child_position),
-                    "c": cursor,
-                    "v": len(child.tail),
-                })
-            cursor += len(child.tail)
-            total += len(child.tail)
+                anchor["nodes"].append({"p": path, "n": node_index, "c": base + total, "v": length})
+            total += length
 
     if is_anchor:
-        anchors[anchor_idx - 1]["t"] = cursor
+        anchor["t"] = total
     return total
 
 
-def _tail_index_for(parent, child_position):
-    # _text_nodes order: element.text (when present), then each preceding
-    # child's existing tail, then this tail.
-    index = 1 if parent.text is not None else 0
-    children = list(parent)
-    for position in range(1, child_position):
-        if children[position - 1].tail is not None:
-            index += 1
-    return index + 1
-
-
-def build_position_map(epub_path):
-    """Return the flattened position map for one converted EPUB."""
-    fragments = []
-    any_anchor = False
-
+def iter_position_fragments(epub_path, *, include_elements=False):
+    """Yield one spine document's position data at a time."""
     with zipfile.ZipFile(epub_path) as epub:
         for document_path in _read_spine(epub):
             document = ElementTree.fromstring(epub.read(document_path))
-            bodies = [node for node in document.iter() if _local_name(node.tag) == "body"]
-            fragment = {"path": document_path, "elements": {}, "anchors": []}
-            if bodies:
-                body = bodies[0]
-                for child in list(body):
-                    child_path = _element_step(child, body)
-                    _walk(child, child_path, 0, 0,
-                          fragment["elements"], fragment["anchors"])
-                if fragment["anchors"]:
-                    any_anchor = True
-            fragments.append(fragment)
+            body = next((node for node in document.iter() if _local_name(node.tag) == "body"), None)
+            elements = {} if include_elements else None
+            anchors = []
+            if body is not None:
+                for child, step in _children_with_steps(body):
+                    _walk(child, step, 0, 0, elements, anchors)
+            yield {"path": document_path, "elements": elements, "anchors": anchors}
 
-    if not any_anchor:
-        raise PositionMapError("EPUB has no KFX position anchors")
 
-    max_pid = max(
+def build_position_map(epub_path):
+    """Return the legacy JSON payload for offline comparison and tooling."""
+    fragments = list(iter_position_fragments(epub_path, include_elements=True))
+    max_pid = max((
         anchor["pid"] + max(1, anchor["t"])
         for fragment in fragments
         for anchor in fragment["anchors"]
-    )
+    ), default=0)
+    if max_pid <= 0:
+        raise PositionMapError("EPUB has no KFX position anchors")
     return {
         "version": 1,
         "max_pid": max_pid,
@@ -181,4 +152,51 @@ def write_position_map(epub_path, output_path):
     payload = build_position_map(epub_path)
     with open(output_path, "w", encoding="utf-8") as target:
         json.dump(payload, target, separators=(",", ":"))
+    return output_path
+
+
+_POSITION_SCHEMA = """
+    CREATE TABLE metadata (version INTEGER NOT NULL, max_pid INTEGER NOT NULL, fragment_count INTEGER NOT NULL);
+    CREATE TABLE anchors (
+        eid INTEGER PRIMARY KEY CHECK (eid BETWEEN 1 AND 4294967295),
+        fragment INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        pid INTEGER NOT NULL CHECK (pid >= 0),
+        text_length INTEGER NOT NULL
+    );
+    CREATE TABLE nodes (
+        fragment INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        node_index INTEGER NOT NULL,
+        eid INTEGER NOT NULL,
+        node_order INTEGER NOT NULL,
+        start_offset INTEGER NOT NULL,
+        text_length INTEGER NOT NULL,
+        PRIMARY KEY (fragment, path, node_index)
+    ) WITHOUT ROWID;
+    CREATE INDEX nodes_by_eid ON nodes (eid, start_offset, node_order);
+"""
+
+
+def write_position_db(epub_path, output_path):
+    """Build a text-free, indexed position sidecar from the final EPUB spine."""
+    max_pid = fragment_count = 0
+    with closing(sqlite3.connect(output_path)) as db, db:
+        db.executescript(_POSITION_SCHEMA)
+        for fragment_count, fragment in enumerate(iter_position_fragments(epub_path), 1):
+            anchors = fragment["anchors"]
+            db.executemany(
+                "INSERT INTO anchors VALUES (?,?,?,?,?)",
+                ((a["eid"], fragment_count, a["p"], a["pid"], a["t"]) for a in anchors),
+            )
+            db.executemany(
+                "INSERT INTO nodes VALUES (?,?,?,?,?,?,?)",
+                ((fragment_count, n["p"], n["n"], a["eid"], i, n["c"], n["v"])
+                 for a in anchors for i, n in enumerate(a["nodes"])),
+            )
+            for anchor in anchors:
+                max_pid = max(max_pid, anchor["pid"] + max(1, anchor["t"]))
+        if max_pid <= 0:
+            raise PositionMapError("EPUB has no KFX position anchors")
+        db.execute("INSERT INTO metadata VALUES (1, ?, ?)", (max_pid, fragment_count))
     return output_path

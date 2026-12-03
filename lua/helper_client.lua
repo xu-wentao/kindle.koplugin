@@ -54,9 +54,150 @@ function HelperClient:binaryExists()
     return false
 end
 
-function HelperClient:_run(args)
+local PROGRESS_PATTERN = "^PROGRESS (%d+) (%d+)$"
+
+local function consumeProgressLine(line, on_progress, diagnostics)
+    if line == "KINDLE_HELPER_DONE" then
+        return true, true
+    end
+    local done, total = line:match(PROGRESS_PATTERN)
+    if done and on_progress then
+        return on_progress(tonumber(done), tonumber(total)) ~= false, false
+    end
+    if line ~= "" then
+        table.insert(diagnostics, line)
+    end
+    return true, false
+end
+
+-- Read complete stderr lines while the helper is still running. A conversion
+-- writes one PROGRESS line per finished section; the UI callback must see it
+-- before the process exits, or the e-ink dialog never moves.
+local function drainProgress(stderr_path, offset, pending, on_progress, diagnostics)
+    local handle = io.open(stderr_path, "rb")
+    if not handle then
+        return offset, pending, true, false
+    end
+    handle:seek("set", offset)
+    local chunk = handle:read("*a") or ""
+    handle:close()
+    if chunk == "" then
+        return offset, pending, true, false
+    end
+    pending = pending .. chunk
+    offset = offset + #chunk
+    local helper_done = false
+    while true do
+        local newline = pending:find("\n", 1, true)
+        if not newline then
+            break
+        end
+        local line = pending:sub(1, newline - 1):gsub("\r$", "")
+        pending = pending:sub(newline + 1)
+        local keep_going, finished = consumeProgressLine(line, on_progress, diagnostics)
+        if finished then
+            helper_done = true
+        end
+        if not keep_going then
+            return offset, pending, false, helper_done
+        end
+    end
+    return offset, pending, true, helper_done
+end
+
+local function shellCommand(args, stderr_path)
+    -- The sentinel is written after the helper exits, including when the helper
+    -- itself fails. Polling for it is how the UI knows the process is done
+    -- without a blocking read on the JSON pipe.
+    return util.shell_escape(args)
+        .. " 2>"
+        .. util.shell_escape({ stderr_path })
+        .. "; echo KINDLE_HELPER_DONE >> "
+        .. util.shell_escape({ stderr_path })
+end
+
+-- Blocking path used by key extraction and by conversions that have no UI
+-- coroutine to paint into. stdout is exactly one JSON object.
+local function runBlocking(args, stderr_path)
+    local handle = io.popen(shellCommand(args, stderr_path))
+    if not handle then
+        return nil
+    end
+    local output = handle:read("*a") or ""
+    handle:close()
+    return output
+end
+
+local function reap(pid)
+    while not ffiUtil.isSubProcessDone(pid, true) do
+    end
+end
+
+-- Trapper:wrap resumes its coroutine once. Further yields return to the tap
+-- handler unless we schedule the next resume ourselves, the same way
+-- Trapper:info does. Without this the progress dialog never moves.
+local function pauseForUi(seconds)
+    local thread = coroutine.running()
+    local UIManager = require("ui/uimanager")
+    local resume
+    resume = function()
+        if coroutine.status(thread) == "suspended" then
+            coroutine.resume(thread, true)
+        end
+    end
+    UIManager:scheduleIn(seconds, resume)
+    local resumed = coroutine.yield(seconds)
+    UIManager:unschedule(resume)
+    return resumed
+end
+
+-- Live path. The helper runs in its own process group, via KOReader's fork
+-- wrapper, so a tap can stop the converter and every child it started.
+-- stderr is a file because the stdout pipe must stay the JSON result.
+local function runStreaming(args, stderr_path, on_progress, diagnostics)
+    local pid, read_fd = ffiUtil.runInSubProcess(function(_, child_write_fd)
+        C.dup2(child_write_fd, 1)
+        C.close(child_write_fd)
+        os.execute(shellCommand(args, stderr_path))
+    end, true)
+    if not pid then
+        return nil, read_fd or "failed to start helper process"
+    end
+
+    local offset, pending, continue_run, helper_done = 0, "", true, false
+    local check_interval_sec = 0.25
+    -- Yield before every read. The scheduled resume paints the dialog first,
+    -- and only then is new stderr visible.
+    while continue_run and not helper_done do
+        local resumed = pauseForUi(check_interval_sec)
+        if resumed == false then
+            continue_run = false
+            break
+        end
+        local finished
+        offset, pending, continue_run, finished = drainProgress(stderr_path, offset, pending, on_progress, diagnostics)
+        helper_done = helper_done or finished == true
+        if not continue_run or (on_progress and on_progress("poll") == false) then
+            continue_run = false
+            break
+        end
+    end
+
+    local output = ""
+    if continue_run then
+        output = ffiUtil.readAllFromFD(read_fd)
+        reap(pid)
+    else
+        C.close(read_fd)
+        ffiUtil.terminateSubProcess(pid)
+        reap(pid)
+    end
+    return output, nil, continue_run, offset, pending
+end
+
+function HelperClient:_run(args, on_progress)
     if self.runner then
-        return self.runner(args)
+        return self.runner(args, on_progress)
     end
 
     if not self:binaryExists() then
@@ -64,30 +205,40 @@ function HelperClient:_run(args)
         return nil, "kindle-helper binary not found at " .. self:getBinaryPath()
     end
 
-    -- Capture stdout (JSON) cleanly; redirect stderr to temp file for debug
     local tmp_stderr = os.tmpname()
-    local command = util.shell_escape(args) .. " 2>" .. util.shell_escape({ tmp_stderr })
     logger.dbg("KindlePlugin: running helper:", util.shell_escape(args))
-    local handle = io.popen(command)
-    if not handle then
-        os.remove(tmp_stderr)
-        logger.warn("KindlePlugin: failed to start helper process")
-        return nil, "failed to start helper process"
-    end
-
-    local output = handle:read("*a") or ""
-    handle:close()
-
-    -- Log stderr for debugging
-    local stderr_handle = io.open(tmp_stderr, "rb")
-    if stderr_handle then
-        local stderr_output = stderr_handle:read("*a") or ""
-        stderr_handle:close()
-        if stderr_output ~= "" then
-            logger.dbg("KindlePlugin: helper stderr:", stderr_output:sub(1, 500))
+    local diagnostics = {}
+    local output, err, continue_run, offset, pending
+    local stream = on_progress and coroutine.running() and ffiUtil.getNonBlockingReadSize
+    if stream then
+        output, err, continue_run, offset, pending = runStreaming(args, tmp_stderr, on_progress, diagnostics)
+    else
+        output = runBlocking(args, tmp_stderr)
+        continue_run = output ~= nil
+        offset, pending = 0, ""
+        if not output then
+            err = "failed to start helper process"
         end
     end
+    if output == nil and err then
+        os.remove(tmp_stderr)
+        logger.warn("KindlePlugin: failed to start helper process:", err)
+        return nil, err
+    end
+
+    offset, pending = drainProgress(tmp_stderr, offset or 0, pending or "", on_progress, diagnostics)
+    if pending ~= "" then
+        consumeProgressLine(pending:gsub("\r$", ""), on_progress, diagnostics)
+    end
+    if #diagnostics > 0 then
+        logger.dbg("KindlePlugin: helper stderr:", table.concat(diagnostics, "\n"):sub(1, 500))
+    end
     os.remove(tmp_stderr)
+
+    if not continue_run then
+        logger.info("KindlePlugin: helper cancelled by user")
+        return nil, "cancelled"
+    end
 
     logger.dbg("KindlePlugin: helper stdout length:", #output)
 
@@ -100,7 +251,7 @@ function HelperClient:_run(args)
     return decoded
 end
 
-function HelperClient:convert(input_path, output_path)
+function HelperClient:convert(input_path, output_path, on_progress)
     logger.info("KindlePlugin: converting", input_path, "->", output_path)
     local result, err = self:_run({
         self:getBinaryPath(),
@@ -111,7 +262,7 @@ function HelperClient:convert(input_path, output_path)
         output_path,
         "--cache-dir",
         self.settings.cache_dir or "",
-    })
+    }, on_progress)
     if result then
         if result.ok then
             logger.info("KindlePlugin: conversion succeeded:", result.output_path)
@@ -124,39 +275,13 @@ function HelperClient:convert(input_path, output_path)
     return result, err
 end
 
---- Load the conversion-time position map for a cached EPUB.
-function HelperClient:_positionMap(epub_path)
-    if self._position_map_path == epub_path and self._position_map then
-        return self._position_map
-    end
-    local map, err = PositionMap.load(epub_path)
-    if not map then
-        return nil, err
-    end
-    self._position_map_path = epub_path
-    self._position_map = map
-    return map
-end
-
 --- Translate a KOReader XPointer into Kindle's exact long and short position.
 function HelperClient:translatePosition(epub_path, xpointer)
-    local map, map_error = self:_positionMap(epub_path)
-    if not map then
-        return nil, map_error
-    end
-    local result, err = PositionMap.translate_xpointer(map, xpointer)
-    if not result then
-        return nil, err
-    end
-    return result
+    return PositionMap.translate_xpointer(epub_path, xpointer)
 end
 
 function HelperClient:translateNativePosition(epub_path, long_position)
-    local map, map_error = self:_positionMap(epub_path)
-    if not map then
-        return nil, map_error
-    end
-    return PositionMap.translate_native(map, long_position)
+    return PositionMap.translate_native(epub_path, long_position)
 end
 
 --- Find Kindle Reader Data Store frequent-state files next to a KFX book.

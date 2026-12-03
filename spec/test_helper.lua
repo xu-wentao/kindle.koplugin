@@ -263,6 +263,35 @@ function M.install_sqlite_mock()
     return SQ3
 end
 
+-- Position map fixture with a nested anchor, an inline element and its tail.
+function M.write_position_db(path)
+    local db = require("lua-ljsqlite3/init").open(path)
+    db:exec([[
+        CREATE TABLE metadata (version INTEGER, max_pid INTEGER, fragment_count INTEGER);
+        INSERT INTO metadata VALUES (1, 27309, 2);
+        CREATE TABLE anchors (eid INTEGER PRIMARY KEY, fragment INTEGER, path TEXT, pid INTEGER, text_length INTEGER);
+        INSERT INTO anchors VALUES
+            (1138, 1, 'div', 27100, 32),
+            (1139, 1, 'div/p', 27115, 21),
+            (1140, 1, 'p', 27200, 16),
+            (4294967295, 2, 'p', 27300, 9);
+        CREATE TABLE nodes (
+            fragment INTEGER, path TEXT, node_index INTEGER, eid INTEGER,
+            node_order INTEGER, start_offset INTEGER, text_length INTEGER,
+            PRIMARY KEY(fragment, path, node_index)
+        ) WITHOUT ROWID;
+        CREATE INDEX nodes_by_eid ON nodes (eid, start_offset, node_order);
+        INSERT INTO nodes VALUES
+            (1, 'div/p[2]', 1, 1138, 0, 21, 11),
+            (1, 'div/p', 1, 1139, 0, 0, 6),
+            (1, 'div/p/em', 1, 1139, 1, 6, 5),
+            (1, 'div/p', 2, 1139, 2, 11, 10),
+            (1, 'p', 1, 1140, 0, 0, 16),
+            (2, 'p', 1, 4294967295, 0, 0, 9);
+    ]])
+    db:close()
+end
+
 -- =============================================================================
 -- Setup and reset
 -- =============================================================================

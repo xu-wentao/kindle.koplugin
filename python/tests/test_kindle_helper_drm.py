@@ -2,10 +2,12 @@ import contextlib
 import io
 import json
 import os
+from pathlib import Path
 import sys
 import tempfile
 import types
 import unittest
+import zipfile
 from unittest import mock
 
 
@@ -74,32 +76,31 @@ class PlaintextDrmIonTests(unittest.TestCase):
             with open(input_path, "wb") as input_file:
                 input_file.write(drmion_data)
 
-            yj_book = mock.Mock()
-            yj_book.return_value.convert_to_epub.return_value = b"epub-data"
-            fake_kfxlib = types.ModuleType("kfxlib")
-            fake_kfxlib.YJ_Book = yj_book
+            def render(source, epub):
+                with zipfile.ZipFile(source) as archive:
+                    self.assertEqual(b"CONT plaintext book", archive.read("main.kfx"))
+                epub.write_bytes(b"epub-data")
+
+            def write_map(epub, db):
+                self.assertEqual(b"epub-data", epub.read_bytes())
+                db.write_bytes(b"position-data")
 
             stdout = io.StringIO()
-            with mock.patch.object(kindle_helper, "_find_page_key", return_value=None), \
-                    mock.patch.object(
-                        kindle_helper,
-                        "_decrypt_drmion",
-                        return_value=b"CONT plaintext book",
-                    ) as decrypt, \
-                    mock.patch.dict(sys.modules, {"kfxlib": fake_kfxlib}), \
-                    mock.patch.object(
-                        kindle_helper,
-                        "position_metadata_conversion",
-                        return_value=contextlib.nullcontext(),
-                    ), \
-                    contextlib.redirect_stdout(stdout), \
-                    self.assertRaises(SystemExit) as exited:
+            with (
+                mock.patch.object(kindle_helper, "_find_page_key", return_value=None),
+                mock.patch.object(kindle_helper, "_decrypt_drmion", return_value=b"CONT plaintext book") as decrypt,
+                mock.patch("kfx_stream.convert_kfx", side_effect=render) as convert,
+                mock.patch.object(kindle_helper, "write_position_db", side_effect=write_map),
+                contextlib.redirect_stdout(stdout),
+                self.assertRaises(SystemExit) as exited,
+            ):
                 kindle_helper.cmd_convert(self.make_args(input_path, output_path))
 
             self.assertEqual(0, exited.exception.code)
             decrypt.assert_called_once_with(drmion_data, None)
-            with open(output_path, "rb") as output_file:
-                self.assertEqual(b"epub-data", output_file.read())
+            convert.assert_called_once()
+            self.assertEqual(b"epub-data", Path(output_path).read_bytes())
+            self.assertEqual(b"position-data", Path(output_path).with_suffix(".positions.sqlite").read_bytes())
             self.assertTrue(json.loads(stdout.getvalue())["ok"])
 
     def test_convert_requests_key_when_plaintext_attempt_reaches_encryption(self):

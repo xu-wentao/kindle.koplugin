@@ -15,7 +15,8 @@
 #       bin/python3          - CPython interpreter (glibc 2.17+, Kindle OK)
 #       lib/python3.11/      - Stdlib + site-packages
 #       kindle_helper.py     - Entry point
-#       kfxlib/              - KFX conversion engine
+#       kfx_stream/          - Section-scoped KFX converter
+#       kfxlib/              - KFX rendering engine
 #       dedrm/               - DRM decryption
 #     lua/                   - Lua plugin modules
 #     main.lua, _meta.lua    - KOReader plugin entry points
@@ -135,9 +136,9 @@ else
     curl -fSL -o /tmp/pillow.whl "https://www.piwheels.org/simple/pillow/pillow-${PILLOW_VERSION}-cp311-cp311-linux_armv7l.whl"
     unzip -q -o /tmp/pillow.whl -d "$SITE_PACKAGES"
 
-    # pycryptodome — piwheels (archive for older versions)
+    # pycryptodome — piwheels. The old archive host no longer has this wheel.
     echo "  pycryptodome $PYCRYPTODOME_VERSION (piwheels)..."
-    curl -fSL -o /tmp/pycryptodome.whl "https://archive1.piwheels.org/simple/pycryptodome/pycryptodome-${PYCRYPTODOME_VERSION}-cp311-cp311-linux_armv7l.whl"
+    curl -fSL -o /tmp/pycryptodome.whl "https://www.piwheels.org/simple/pycryptodome/pycryptodome-${PYCRYPTODOME_VERSION}-cp311-cp311-linux_armv7l.whl"
     unzip -q -o /tmp/pycryptodome.whl -d "$SITE_PACKAGES"
 
     # beautifulsoup4 — pure Python, download from PyPI as universal wheel
@@ -176,6 +177,7 @@ cp python/epub_position.py "$DIST_DIR/epub_position.py"
 cp python/kfx_position_map.py "$DIST_DIR/kfx_position_map.py"
 cp python/kfx_position_adapter.py "$DIST_DIR/kfx_position_adapter.py"
 cp python/position_map.py "$DIST_DIR/position_map.py"
+cp -r python/kfx_stream/ "$DIST_DIR/kfx_stream/"
 cp -r python/kfxlib/ "$DIST_DIR/kfxlib/"
 # BeautifulSoup imports typing_extensions before kindle_helper has a chance to
 # adjust sys.path in some direct-runtime/tooling paths. Reuse kfxlib's bundled
@@ -188,6 +190,22 @@ find "$DIST_DIR" -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 find "$DIST_DIR" -name "*.pyc" -delete 2>/dev/null || true
 
 # Strip unnecessary files from CPython to reduce size
+# Build the JPEG XR decoder against the staged CPython before its headers
+# are removed. kfxlib remains the fallback for formats this module rejects.
+echo "  Building native JPEG XR decoder..."
+JXR_BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/kindle-jxr-arm.XXXXXX")
+docker run --rm --platform linux/arm/v7 \
+    -v "$SCRIPT_DIR/native/jxrlib:/src:ro" \
+    -v "$(cd "$DIST_DIR/include" && pwd):/python-include:ro" \
+    -v "$(cd "$JXR_BUILD_DIR" && pwd):/out" \
+    -e PYTHON_INCLUDE=/python-include/python3.11 \
+    -e PYTHON_EXT_SUFFIX=.cpython-311-arm-linux-gnueabihf.so \
+    --entrypoint /src/build.sh \
+    arm32v7/gcc:12 /out
+mv "$JXR_BUILD_DIR"/_jxr.cpython-311-arm-linux-gnueabihf.so "$DIST_DIR/kfx_stream/"
+rmdir "$JXR_BUILD_DIR"
+test -f "$DIST_DIR/kfx_stream/_jxr.cpython-311-arm-linux-gnueabihf.so"
+
 rm -rf "$DIST_DIR/include"                # C headers
 rm -rf "$DIST_DIR/share"                  # man pages, etc
 rm -rf "$DIST_DIR/bin/2to3"*              # unused tools
@@ -325,6 +343,7 @@ test -f "$STAGING/dist/annotation_position.py"
 test -f "$STAGING/dist/epub_position.py"
 test -f "$STAGING/dist/kfx_position_adapter.py"
 test -f "$STAGING/dist/position_map.py"
+test -f "$STAGING/dist/kfx_stream/__init__.py"
 test -d "$STAGING/dist/lib/python3.11/site-packages/soupsieve"
 test -f "$STAGING/dist/lib/python3.11/site-packages/typing_extensions.py"
 test -f "$STAGING/dist/dedrm/native_extractor.py"
@@ -347,13 +366,34 @@ ENTRYPOINT ["/plugin/kindle-helper"]
 EOF
 build_arm_image kindle-runtime-smoke "$SMOKE_DOCKERFILE" "$OUTPUT_DIR" >/dev/null
 docker run --rm --platform linux/arm/v7 kindle-runtime-smoke --help | grep -q 'kindle-helper'
+# The pinned CPython executable includes SQLite statically. Write a database
+# inside the disposable container to check that the staged runtime supports it.
 docker run --rm --platform linux/arm/v7 \
+    --workdir /plugin/dist \
     --entrypoint /plugin/dist/lib/runtime/ld-linux-armhf.so.3 \
     kindle-runtime-smoke \
     --library-path /plugin/dist/lib/runtime:/plugin/dist/lib/external \
-    /plugin/dist/bin/python3 -c \
-    'import bs4, soupsieve, lxml.etree; from PIL import Image; from Crypto.Cipher import AES; print("native imports ok")' \
-    | grep -q 'native imports ok'
+    /plugin/dist/bin/python3 -c '
+import sqlite3
+
+import bs4
+import kindle_helper  # Adds the vendored pypdf to sys.path.
+import lxml.etree
+import soupsieve
+from Crypto.Cipher import AES
+from PIL import Image
+from kfx_stream import convert_kfx
+from kfx_stream.jxr import native_decoder
+
+assert native_decoder() is not None
+
+with sqlite3.connect("smoke.positions.sqlite") as db:
+    db.execute("CREATE TABLE smoke (value INTEGER)")
+    db.execute("INSERT INTO smoke VALUES (42)")
+    assert db.execute("SELECT value FROM smoke").fetchone() == (42,)
+
+print("native imports and SQLite ok")
+' | grep -q 'native imports and SQLite ok'
 rm -f "$SMOKE_DOCKERFILE"
 
 # Create ZIP

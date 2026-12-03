@@ -1,5 +1,7 @@
+from contextlib import closing
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -10,7 +12,7 @@ PYTHON_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PYTHON_DIR not in sys.path:
     sys.path.insert(0, PYTHON_DIR)
 
-from position_map import PositionMapError, build_position_map  # noqa: E402
+from position_map import PositionMapError, build_position_map, write_position_db  # noqa: E402
 
 
 CONTAINER = b'''<?xml version="1.0"?>
@@ -90,6 +92,25 @@ class PositionMapTests(unittest.TestCase):
 
         with self.assertRaises(PositionMapError):
             build_position_map(path)
+
+    def test_indexed_database_preserves_nested_anchor_offsets(self):
+        epub = self.make_epub()
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "test.positions.sqlite")
+            write_position_db(epub, path)
+            with closing(sqlite3.connect(path)) as db:
+                metadata = db.execute("SELECT * FROM metadata").fetchone()
+                self.assertEqual((1, 27313, 1), metadata)
+                self.assertEqual(
+                    [(1138, "div", 27100, 32), (1139, "div/p", 27115, 21),
+                     (1140, "p", 27200, 16), (1141, "div[2]", 27300, 13)],
+                    db.execute("SELECT eid, path, pid, text_length FROM anchors ORDER BY eid").fetchall(),
+                )
+                self.assertEqual(
+                    [("div/p[2]", 1, 21, 11), ("div/p", 1, 0, 6), ("div/p/em", 1, 6, 5), ("div/p", 2, 11, 10)],
+                    db.execute("""SELECT path, node_index, start_offset, text_length FROM nodes
+                        WHERE eid IN (1138, 1139) ORDER BY eid, node_order""").fetchall(),
+                )
 
     def test_serializes_to_compact_json(self):
         epub = self.make_epub()

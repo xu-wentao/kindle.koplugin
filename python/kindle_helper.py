@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Self-contained Kindle helper for KFX conversion and per-book DRM access.
 
-The KFX→EPUB conversion uses kfxlib (John Howell's Calibre KFX Input plugin)
-directly — no Calibre installation required. DRMION books are decrypted using
-cached page keys, with JIT device-specific extraction exposed through
-``extract-key``.
+The converter uses chapter-scoped decoding with John Howell's kfxlib EPUB
+renderer. DRMION books use cached page keys, with device-specific extraction
+exposed through ``extract-key``.
 """
 
 import argparse
 import base64
 import json
 import os
-import re
+from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import zipfile
 
 # ---------------------------------------------------------------------------
@@ -30,8 +30,7 @@ if os.path.isdir(_PLUGIN_MODULES) and _PLUGIN_MODULES not in sys.path:
 
 from epub_position import PositionTranslationError, translate_native_position, translate_pair
 from annotation_position import normalize_annotation_ends
-from kfx_position_adapter import position_metadata_conversion
-from position_map import write_position_map
+from position_map import write_position_db
 
 from dedrm.drmion import (
     CONT_SIGNATURE,
@@ -96,6 +95,8 @@ def _find_page_key(kfx_path, cache_dir):
             page_key = _decode_page_key(keys_data.get("keys", {}).get(key_id))
             if page_key is not None:
                 return page_key
+    except MemoryError:
+        raise
     except Exception:
         pass
 
@@ -129,6 +130,51 @@ def _decrypt_drmion(data, page_key):
 # convert — KFX → EPUB using kfxlib
 # ---------------------------------------------------------------------------
 
+def _conversion_input(input_path, cache_dir, workdir):
+    with open(input_path, "rb") as source:
+        if source.read(8) != DRMION_SIGNATURE:
+            return input_path
+
+    page_key = _find_page_key(input_path, cache_dir)
+    try:
+        # PlainText-only envelopes don't need a voucher or a cached key.
+        cont_data = _decrypt_drmion(Path(input_path).read_bytes(), page_key)
+    except MemoryError:
+        raise
+    except Exception as error:
+        message = ("DRM-protected book: no cached page key found" if page_key is None
+                   else f"DRM decryption failed: {error}")
+        exit_json({"version": VERSION, "ok": False, "code": "drm", "message": message})
+
+    convert_path = workdir / "source.kfx-zip"
+    with zipfile.ZipFile(convert_path, "w") as archive:
+        archive.writestr("main.kfx", cont_data)
+        del cont_data
+        sidecar_root = os.path.splitext(input_path)[0] + ".sdr"
+        for dirpath, _, filenames in os.walk(sidecar_root):
+            for name in filenames:
+                path = os.path.join(dirpath, name)
+                relative = os.path.relpath(path, sidecar_root)
+                try:
+                    with open(path, "rb") as source:
+                        header = source.read(8)
+                        if header == DRMION_SIGNATURE:
+                            source.seek(0)
+                            decrypted = _decrypt_drmion(source.read(), page_key)
+                except MemoryError:
+                    raise
+                except Exception:
+                    # Non-book sidecars and unreadable containers aren't inputs.
+                    continue
+                if header == DRMION_SIGNATURE:
+                    if decrypted.startswith(CONT_SIGNATURE):
+                        archive.writestr(relative, decrypted)
+                    del decrypted
+                elif header.startswith(CONT_SIGNATURE):
+                    archive.write(path, relative)
+    return convert_path
+
+
 def cmd_convert(args):
     if not args.input:
         print("convert: --input is required", file=sys.stderr)
@@ -137,120 +183,36 @@ def cmd_convert(args):
         print("convert: --output is required", file=sys.stderr)
         sys.exit(2)
 
-    input_path = args.input
-    output_path = args.output
+    output = Path(args.output)
     cache_dir = getattr(args, "cache_dir", "") or ""
-
     try:
-        # Handle DRMION: decrypt first, write to temp KFX-zip, then convert
-        with open(input_path, "rb") as f:
-            header = f.read(8)
+        from kfx_stream import convert_kfx
 
-        convert_path = input_path
-        if header.startswith(DRMION_SIGNATURE):
-            with open(input_path, "rb") as f:
-                data = f.read()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="kindle-convert-", dir=output.parent) as directory:
+            workdir = Path(directory)
+            source = _conversion_input(args.input, cache_dir, workdir)
+            staged_epub = workdir / "book.epub"
+            staged_db = workdir / "book.positions.sqlite"
 
-            page_key = _find_page_key(input_path, cache_dir)
-            try:
-                # A DRMION envelope may contain only PlainText pages and need
-                # no voucher or key. DeDRM requests the key lazily only when it
-                # encounters an EncryptedPage.
-                cont_data = _decrypt_drmion(data, page_key)
-            except Exception as e:
-                if page_key is None:
-                    exit_json({
-                        "version": VERSION,
-                        "ok": False,
-                        "code": "drm",
-                        "message": "DRM-protected book: no cached page key found",
-                    })
-                exit_json({
-                    "version": VERSION,
-                    "ok": False,
-                    "code": "drm",
-                    "message": f"DRM decryption failed: {e}",
-                })
+            def report_progress(done, total):
+                # stderr is the progress channel. stdout stays one JSON result.
+                sys.stderr.write(f"PROGRESS {done} {total}\n")
+                sys.stderr.flush()
 
-            # Write decrypted CONT as a KFX-zip for kfxlib
-            import tempfile
-            tmp = tempfile.NamedTemporaryFile(suffix=".kfx-zip", delete=False)
-            try:
-                with zipfile.ZipFile(tmp, "w") as zf:
-                    zf.writestr("main.kfx", cont_data)
-
-                    # Collect sidecar blobs (CONT + DRMION containers from .sdr)
-                    sidecar_root = os.path.splitext(input_path)[0] + ".sdr"
-                    if os.path.isdir(sidecar_root):
-                        for dirpath, _, filenames in os.walk(sidecar_root):
-                            for fn in filenames:
-                                fpath = os.path.join(dirpath, fn)
-                                try:
-                                    blob = open(fpath, "rb").read()
-                                except OSError:
-                                    continue
-                                rel = os.path.relpath(fpath, sidecar_root)
-                                if blob.startswith(DRMION_SIGNATURE):
-                                    try:
-                                        blob = _decrypt_drmion(blob, page_key)
-                                    except Exception:
-                                        continue
-                                if blob.startswith(CONT_SIGNATURE):
-                                    zf.writestr(rel, blob)
-                convert_path = tmp.name
-            finally:
-                tmp.close()
-
-        # Use kfxlib to convert
-        from kfxlib import YJ_Book
-
-        book = YJ_Book(convert_path)
-        # Keep vendored kfxlib pristine while layering the text-free KFX
-        # coordinate metadata needed for exact Kindle/KOReader position sync.
-        with position_metadata_conversion():
-            epub_data = book.convert_to_epub(epub2_desired=False)
-
-        # Write output plus the conversion-time position map used by the
-        # plugin's in-process exact-position sync.
-        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        with open(output_path, "wb") as f:
-            f.write(epub_data)
-        map_path = re.sub(r"\.epub$", ".positions.json", output_path)
-        try:
-            write_position_map(output_path, map_path)
-        except Exception as map_error:
-            print(f"position map failed: {map_error}", file=sys.stderr)
-
-        # Cleanup temp file if we created one
-        if convert_path != input_path:
-            try:
-                os.unlink(convert_path)
-            except OSError:
-                pass
-
-        exit_json({
-            "version": VERSION,
-            "ok": True,
-            "output_path": output_path,
-        })
-
-    except Exception as e:
-        code = "error"
-        message = str(e)
-
-        # Check for DRM error from kfxlib
-        try:
-            from kfxlib import KFXDRMError
-            if isinstance(e, KFXDRMError):
-                code = "drm"
-        except ImportError:
-            pass
-
+            convert_kfx(source, staged_epub, report_progress)
+            write_position_db(staged_epub, staged_db)
+            # Only publish after both outputs are valid. Lua writes the cache
+            # metadata last, after this command reports success.
+            os.replace(staged_epub, output)
+            os.replace(staged_db, output.with_suffix(".positions.sqlite"))
+        exit_json({"version": VERSION, "ok": True, "output_path": args.output})
+    except Exception as error:
         exit_json({
             "version": VERSION,
             "ok": False,
-            "code": code,
-            "message": message,
+            "code": "error",
+            "message": str(error) or repr(error),
         })
 
 

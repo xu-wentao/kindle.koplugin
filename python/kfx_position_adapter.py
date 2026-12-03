@@ -20,6 +20,19 @@ def _position_bases(book):
     return unique_eid_base_pids(book.collect_content_position_info())
 
 
+def with_position_tags(process_position, process_content):
+    content_code = getattr(process_content, "__code__", None)
+
+    def tagged(self, eid, offset, elem):
+        # Page-template and story roots also emit offset-zero positions. They
+        # must not change nearest-anchor selection in the position map.
+        if offset == 0 and sys._getframe(1).f_code is content_code:
+            tag_position_element(elem, eid, self._kindle_position_bases)
+        return process_position(self, eid, offset, elem)
+
+    return tagged
+
+
 @contextmanager
 def position_metadata_conversion(epub_class=None):
     """Temporarily annotate generated EPUB elements with KFX coordinates.
@@ -36,26 +49,13 @@ def position_metadata_conversion(epub_class=None):
 
     original_init = epub_class.__init__
     original_process_position = epub_class.process_position
-    content_process = getattr(epub_class, "process_content", None)
-    content_process_code = getattr(content_process, "__code__", None)
 
     def wrapped_init(self, book, *args, **kwargs):
         self._kindle_position_bases = _position_bases(book)
         return original_init(self, book, *args, **kwargs)
 
-    def wrapped_process_position(self, eid, offset, elem):
-        # Match the fork's device-validated integration exactly: annotate only
-        # the offset-zero position emitted directly by process_content().
-        # kfxlib has other offset-zero process_position() callsites for page
-        # templates and stories; tagging those changes nearest-anchor selection
-        # during forward/reverse translation.
-        caller_code = sys._getframe(1).f_code
-        if offset == 0 and content_process_code is not None and caller_code is content_process_code:
-            tag_position_element(elem, eid, getattr(self, "_kindle_position_bases", {}))
-        return original_process_position(self, eid, offset, elem)
-
     epub_class.__init__ = wrapped_init
-    epub_class.process_position = wrapped_process_position
+    epub_class.process_position = with_position_tags(original_process_position, getattr(epub_class, "process_content", None))
     try:
         yield
     finally:

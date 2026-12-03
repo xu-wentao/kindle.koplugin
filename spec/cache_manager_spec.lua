@@ -146,21 +146,20 @@ describe("CacheManager", function()
                 end,
                 close = function() end,
             })
-            io_mocker.setMockFile(epub_path:gsub("%.epub$", ".positions.json"), {
+            io_mocker.setMockFile(epub_path:gsub("%.epub$", ".positions.sqlite"), {
                 read = function()
                     return "{}"
                 end,
                 close = function() end,
             })
-            -- Version 2 predates exact-position metadata in converted EPUBs.
             io_mocker.setMockFile(meta_path, {
                 read = function()
-                    return '{"converter_version":"2","source_mtime":1000,"source_size":42}'
+                    return '{"converter_version":"5","source_mtime":1000,"source_size":42}'
                 end,
                 close = function() end,
             })
 
-            -- Current CONVERTER_VERSION is "5".
+            -- Version 6 requires the SQLite schema.
             local fresh = cm:isFresh(book)
 
             assert.is_false(fresh)
@@ -179,7 +178,7 @@ describe("CacheManager", function()
                 end,
                 close = function() end,
             })
-            io_mocker.setMockFile(epub_path:gsub("%.epub$", ".positions.json"), {
+            io_mocker.setMockFile(epub_path:gsub("%.epub$", ".positions.sqlite"), {
                 read = function()
                     return "{}"
                 end,
@@ -187,7 +186,7 @@ describe("CacheManager", function()
             })
             io_mocker.setMockFile(meta_path, {
                 read = function()
-                    return '{"converter_version":"5","source_mtime":1000,"source_size":42}'
+                    return '{"converter_version":"6","source_mtime":1000,"source_size":42}'
                 end,
                 close = function() end,
             })
@@ -218,7 +217,7 @@ describe("CacheManager", function()
                 end,
                 close = function() end,
             })
-            io_mocker.setMockFile(epub_path:gsub("%.epub$", ".positions.json"), {
+            io_mocker.setMockFile(epub_path:gsub("%.epub$", ".positions.sqlite"), {
                 read = function()
                     return "{}"
                 end,
@@ -226,7 +225,7 @@ describe("CacheManager", function()
             })
             io_mocker.setMockFile(meta_path, {
                 read = function()
-                    return string.format('{"converter_version":"5","source_mtime":%d,"source_size":%d}', attr.modification, attr.size)
+                    return string.format('{"converter_version":"6","source_mtime":%d,"source_size":%d}', attr.modification, attr.size)
                 end,
                 close = function() end,
             })
@@ -248,7 +247,7 @@ describe("CacheManager", function()
                 end,
                 close = function() end,
             })
-            io_mocker.setMockFile(epub_path:gsub("%.epub$", ".positions.json"), {
+            io_mocker.setMockFile(epub_path:gsub("%.epub$", ".positions.sqlite"), {
                 read = function()
                     return "{}"
                 end,
@@ -257,7 +256,7 @@ describe("CacheManager", function()
             -- The real json.decode is used, so provide valid JSON that decodes to the right table
             io_mocker.setMockFile(meta_path, {
                 read = function()
-                    return '{"converter_version":"5","source_mtime":1000,"source_size":42}'
+                    return '{"converter_version":"6","source_mtime":1000,"source_size":42}'
                 end,
                 close = function() end,
             })
@@ -272,6 +271,10 @@ describe("CacheManager", function()
 
     describe("ensureCachedEpub DRM failures", function()
         local function newDrmManager(extract_result, extract_err, retry_result, retry_err)
+            require("libs/libkoreader-lfs")._setFileState("/documents/book.kfx", {
+                exists = true,
+                attributes = { mode = "file", modification = 1000, size = 42 },
+            })
             local converts = 0
             local helper_client = {
                 convert = function()
@@ -369,10 +372,12 @@ describe("CacheManager", function()
             cm:setSettings({ cache_dir = cache_dir })
             local book = { id = "b1" }
             local epub_path, meta_path = cm:getCachePaths(book)
-            local position_path = epub_path:gsub("%.epub$", ".positions.json")
+            local position_path = epub_path:gsub("%.epub$", ".positions.sqlite")
+            local legacy_position_path = epub_path:gsub("%.epub$", ".positions.json")
             writeRealFile(epub_path)
             writeRealFile(meta_path)
             writeRealFile(position_path)
+            writeRealFile(legacy_position_path)
 
             local ok, err = cm:clearBookCache(book)
 
@@ -380,6 +385,7 @@ describe("CacheManager", function()
             assert.is_nil(_test_real_io_open(epub_path, "rb"))
             assert.is_nil(_test_real_io_open(meta_path, "rb"))
             assert.is_nil(_test_real_io_open(position_path, "rb"))
+            assert.is_nil(_test_real_io_open(legacy_position_path, "rb"))
             os.execute("rm -rf " .. cache_dir)
         end)
 
@@ -389,11 +395,13 @@ describe("CacheManager", function()
             cm:setSettings({ cache_dir = cache_dir })
             local book = { id = "b1" }
             local epub_path, meta_path = cm:getCachePaths(book)
-            local position_path = epub_path:gsub("%.epub$", ".positions.json")
+            local position_path = epub_path:gsub("%.epub$", ".positions.sqlite")
+            local legacy_position_path = epub_path:gsub("%.epub$", ".positions.json")
             local keys_path = cm:getDrmKeysPath()
             writeRealFile(epub_path)
             writeRealFile(meta_path)
             writeRealFile(position_path)
+            writeRealFile(legacy_position_path)
             writeRealFile(keys_path, "{}")
 
             local ok, err = cm:clearAllCache()
@@ -402,6 +410,7 @@ describe("CacheManager", function()
             assert.is_nil(_test_real_io_open(epub_path, "rb"))
             assert.is_nil(_test_real_io_open(meta_path, "rb"))
             assert.is_nil(_test_real_io_open(position_path, "rb"))
+            assert.is_nil(_test_real_io_open(legacy_position_path, "rb"))
             local keys_file = assert(_test_real_io_open(keys_path, "rb"))
             keys_file:close()
             os.execute("rm -rf " .. cache_dir)

@@ -165,7 +165,7 @@ function VirtualLibrary:isBookPrepared(book)
     return fresh == true
 end
 
-function VirtualLibrary:resolveBookPath(book)
+function VirtualLibrary:resolveBookPath(book, on_progress)
     if not book then
         return nil, "missing book"
     end
@@ -179,7 +179,7 @@ function VirtualLibrary:resolveBookPath(book)
         return nil, "conversion_failed"
     end
 
-    local cached_path, err = self.cache_manager:ensureCachedEpub(book)
+    local cached_path, err = self.cache_manager:ensureCachedEpub(book, on_progress)
     if cached_path then
         self.books_by_real_path[cached_path] = book
         return cached_path

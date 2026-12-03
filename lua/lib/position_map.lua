@@ -1,11 +1,7 @@
 -- Exact-position translation over a conversion-time position map.
 --
--- The Python helper emits <cache-id>.positions.json next to each converted
--- EPUB (python/position_map.py). This module performs both translation
--- directions in-process from that map, so sync never spawns the bundled
--- interpreter.
-
-local json = require("json")
+-- The Python helper emits <cache-id>.positions.sqlite next to the EPUB.
+-- Each translation uses a short-lived read-only SQLite connection.
 
 local PositionMap = {}
 
@@ -23,43 +19,40 @@ local function canonical_step(step)
     return step
 end
 
-local cache = {}
+function PositionMap.sidecar_path(epub_path)
+    local stem = epub_path:gsub("%.epub$", "")
+    return stem .. ".positions.sqlite"
+end
 
-function PositionMap.load(epub_path)
-    local map_path = epub_path:gsub("%.epub$", ".positions.json")
-    local attr = require("libs/libkoreader-lfs").attributes(map_path)
-    if not attr or attr.mode ~= "file" then
-        return nil, "position map is missing for " .. epub_path
+local function query_one(db, sql, ...)
+    local statement = db:prepare(sql)
+    local row = statement:bind(...):step()
+    statement:close()
+    if row then
+        return unpack(row)
     end
-    local cached = cache[epub_path]
-    if cached and cached.mtime == attr.modification and cached.size == attr.size then
-        return cached.map
-    end
-    local handle = io.open(map_path, "rb")
-    if not handle then
-        return nil, "cannot open position map"
-    end
-    local payload = handle:read("*a")
-    handle:close()
-    local ok, decoded = pcall(json.decode, payload)
-    if not ok or type(decoded) ~= "table" or decoded.version ~= 1 then
-        return nil, "invalid position map for " .. epub_path
-    end
+end
 
-    -- Index anchors by EID for reverse translation.
-    decoded._eid_index = {}
-    for fi, fragment in ipairs(decoded.fragments) do
-        for ai, anchor in ipairs(fragment.anchors) do
-            decoded._eid_index[tostring(anchor.eid)] = { fi = fi, ai = ai }
+local function with_map(epub_path, translate, position)
+    local db
+    local ok, result, err = pcall(function()
+        local sqlite = require("lua-ljsqlite3/init")
+        db = assert(sqlite.open(PositionMap.sidecar_path(epub_path), "ro"))
+        local version, max_pid, fragment_count = query_one(db, "SELECT version, max_pid, fragment_count FROM metadata LIMIT 1")
+        max_pid = tonumber(max_pid)
+        fragment_count = tonumber(fragment_count)
+        if tonumber(version) ~= 1 or not max_pid or max_pid <= 0 or not fragment_count or fragment_count <= 0 then
+            return nil, "invalid position map for " .. epub_path
         end
+        return translate(db, max_pid, fragment_count, position)
+    end)
+    if db then
+        pcall(db.close, db)
     end
-
-    cache[epub_path] = {
-        map = decoded,
-        mtime = attr.modification,
-        size = attr.size,
-    }
-    return decoded
+    if not ok then
+        return nil, "position map query failed: " .. tostring(result)
+    end
+    return result, err
 end
 
 local function encode_long(eid, offset)
@@ -91,9 +84,15 @@ local function encode_long(eid, offset)
 end
 
 function PositionMap.decode_long(long_position)
+    if type(long_position) ~= "string" then
+        return nil, "invalid native long position"
+    end
     local raw = {}
     local mime = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     long_position = long_position:gsub("=+$", "")
+    if #long_position ~= 12 then
+        return nil, "unsupported native long position"
+    end
     for ch in long_position:gmatch(".") do
         local v = mime:find(ch, 1, true)
         if not v then
@@ -102,12 +101,10 @@ function PositionMap.decode_long(long_position)
         table.insert(raw, v - 1)
     end
     local bits = {}
-    local bitcount = 0
     for _, v in ipairs(raw) do
         for i = 5, 0, -1 do
             table.insert(bits, math.floor(v / 2 ^ i) % 2)
         end
-        bitcount = bitcount + 6
     end
     local bytes = {}
     for i = 0, math.floor(#bits / 8) - 1 do
@@ -125,8 +122,13 @@ function PositionMap.decode_long(long_position)
     return eid, offset
 end
 
---- Translate KOReader's normalized XPointer into native coordinates.
-function PositionMap.translate_xpointer(map, xpointer)
+local NODE_BY_XPOINTER = [[
+    SELECT n.eid, a.pid, n.start_offset, n.text_length
+    FROM nodes AS n JOIN anchors AS a ON a.eid = n.eid AND a.fragment = n.fragment
+    WHERE n.fragment = ? AND n.path = ? AND n.node_index = ?
+]]
+
+local function translate_xpointer(db, max_pid, fragment_count, xpointer)
     if type(xpointer) ~= "string" then
         return nil, "invalid normalized XPointer"
     end
@@ -134,7 +136,6 @@ function PositionMap.translate_xpointer(map, xpointer)
     if not path then
         return nil, "invalid normalized XPointer"
     end
-    local character_offset = tonumber(offset_text)
 
     local steps = {}
     for step in path:gmatch("[^/]+") do
@@ -144,173 +145,100 @@ function PositionMap.translate_xpointer(map, xpointer)
         return nil, "unsupported normalized XPointer root"
     end
     local fragment_step = steps[2]
-    local fragment_name = fragment_step:match("^([^%[]+)")
-    local fragment_index = tonumber(fragment_step:match("%[(%d+)%]")) or 1
-    if fragment_name ~= "DocFragment" then
+    local fragment_index = tonumber(fragment_step:match("^DocFragment%[(%d+)%]$"))
+    if fragment_step == "DocFragment" then
+        fragment_index = 1
+    end
+    if not fragment_index then
         return nil, "XPointer does not identify an EPUB document"
     end
-
-    local fragment = map.fragments[fragment_index]
-    if not fragment then
+    if fragment_index < 1 or fragment_index > fragment_count then
         return nil, "XPointer document is outside EPUB spine"
     end
 
-    -- Walk element steps below body, building the canonical body-relative
-    -- path exactly as the map generator recorded it.
-    local current_path = ""
-    local started = false
-    local target_node = nil
-    for i = 3, #steps do
-        local step = steps[i]
-        -- Lua patterns treat () as captures; compare the literal prefix.
-        if step == "text()" or step:sub(1, 7) == "text()[" then
-            target_node = step
-        else
-            if step == "body" and not started then
-                started = true
-            else
-                started = true
-                if current_path == "" then
-                    current_path = canonical_step(step)
-                else
-                    current_path = current_path .. "/" .. canonical_step(step)
-                end
-            end
-        end
+    local first = steps[3] == "body" and 4 or 3
+    local last = #steps
+    local node_index = tonumber(steps[last]:match("^text%(%)%[(%d+)%]$"))
+    if steps[last] == "text()" or node_index then
+        last = last - 1
     end
-    local entry = fragment.elements[current_path]
-    if entry == nil and current_path ~= "" then
-        -- An XPointer may stop on <body> itself; that has no anchor below.
-        entry = fragment.elements[""]
+    local canonical_path = {}
+    for i = first, last do
+        table.insert(canonical_path, canonical_step(steps[i]))
     end
-    if not entry then
-        return nil, "XPointer element is missing from position map"
+    local eid, base_pid, start_offset, text_length = query_one(db, NODE_BY_XPOINTER, fragment_index, table.concat(canonical_path, "/"), node_index or 1)
+    if not eid then
+        return nil, "XPointer text node has no mapped KFX position"
     end
-    if entry.a == 0 then
-        return nil, "XPointer has no KFX position anchor"
-    end
-    local anchor = fragment.anchors[entry.a]
-
-    local eid_offset
-    if target_node then
-        local node_index = tonumber(target_node:match("%[(%d+)%]")) or 1
-        -- The anchor's node list carries each text node's offset within the
-        -- anchor (children's subtree text included); the element's own list
-        -- alone cannot express that.
-        local node
-        for _, candidate in ipairs(anchor.nodes) do
-            if candidate.p == current_path and candidate.n == node_index then
-                node = candidate
-                break
-            end
-        end
-        if not node then
-            return nil, "XPointer text node is missing"
-        end
-        if character_offset > node.v then
-            return nil, "XPointer character offset is outside text node"
-        end
-        eid_offset = node.c + character_offset
-    else
-        local node
-        for _, candidate in ipairs(anchor.nodes) do
-            if candidate.p == current_path and candidate.n == 1 then
-                node = candidate
-                break
-            end
-        end
-        if not node then
-            return nil, "XPointer text node is outside KFX element"
-        end
-        if character_offset > node.v then
-            return nil, "XPointer character offset is outside text node"
-        end
-        eid_offset = node.c + character_offset
+    local character_offset = tonumber(offset_text)
+    if character_offset > tonumber(text_length) then
+        return nil, "XPointer character offset is outside text node"
     end
 
-    local pid = anchor.pid + eid_offset
+    eid = tonumber(eid)
+    local eid_offset = tonumber(start_offset) + character_offset
+    local pid = tonumber(base_pid) + eid_offset
     return {
-        eid = anchor.eid,
+        eid = eid,
         eid_offset = eid_offset,
         pid = pid,
-        long = encode_long(anchor.eid, eid_offset),
-        percent = PositionMap.percent(map, pid),
+        long = encode_long(eid, eid_offset),
+        percent = math.min(100, math.max(0, pid * 100.0 / max_pid)),
     }
 end
 
-function PositionMap.percent(map, pid)
-    if map.max_pid <= 0 then
-        return nil, "position map has no KFX position range"
-    end
-    local value = pid * 100.0 / map.max_pid
-    if value < 0 then
-        value = 0
-    end
-    if value > 100 then
-        value = 100
-    end
-    return value
-end
+local FIRST_NODE = [[
+    SELECT fragment, path, node_index, start_offset, text_length
+    FROM nodes WHERE eid = ? AND start_offset = ? AND node_order = 0 LIMIT 1
+]]
 
---- Translate a native long position back to KOReader's XPointer.
-function PositionMap.translate_native(map, long_position)
+-- Within an EID the stored text ranges are ordered and disjoint. A boundary
+-- belongs to the node on its left. A nested anchor may leave a gap.
+local NODE_BY_OFFSET = [[
+    SELECT fragment, path, node_index, start_offset, text_length
+    FROM nodes WHERE eid = ? AND start_offset < ?
+    ORDER BY start_offset DESC, node_order DESC LIMIT 1
+]]
+
+local function translate_native(db, max_pid, fragment_count, long_position)
     local eid, offset = PositionMap.decode_long(long_position)
     if not eid then
         return nil, offset
     end
-    if not map._eid_index then
-        map._eid_index = {}
-        for fi, fragment in ipairs(map.fragments) do
-            for ai, anchor in ipairs(fragment.anchors) do
-                map._eid_index[tostring(anchor.eid)] = { fi = fi, ai = ai }
-            end
-        end
+    local query = offset == 0 and FIRST_NODE or NODE_BY_OFFSET
+    local fragment, path, node_index, start_offset, text_length = query_one(db, query, eid, offset)
+    if not fragment then
+        return nil, "native offset has no mapped KFX text node"
     end
-    local location = map._eid_index[tostring(eid)]
-    if not location then
-        return nil, "native KFX element is missing from position map"
+    local text_offset = offset - tonumber(start_offset)
+    if text_offset > tonumber(text_length) then
+        return nil, "native offset is outside KFX element"
     end
-    local fragment = map.fragments[location.fi]
-    local anchor = fragment.anchors[location.ai]
-
-    local node
-    for _, candidate in ipairs(anchor.nodes) do
-        if offset > candidate.c and offset <= candidate.c + candidate.v then
-            node = candidate
-            break
-        end
-    end
-    if not node then
-        if offset == 0 and anchor.nodes[1] and anchor.nodes[1].c == 0 then
-            node = anchor.nodes[1]
-        else
-            return nil, "native offset is outside KFX element"
-        end
-    end
-    local text_offset = offset - node.c
 
     local fragment_step = "DocFragment"
-    if location.fi > 1 then
-        fragment_step = "DocFragment[" .. location.fi .. "]"
+    if tonumber(fragment) > 1 then
+        fragment_step = "DocFragment[" .. tonumber(fragment) .. "]"
     end
     local node_step = "text()"
-    if node.n > 1 then
-        node_step = "text()[" .. node.n .. "]"
+    if tonumber(node_index) > 1 then
+        node_step = "text()[" .. tonumber(node_index) .. "]"
     end
-    local xpointer = "/body/" .. fragment_step .. "/body/" .. node.p .. "/" .. node_step .. "." .. text_offset
+    local xpointer = "/body/" .. fragment_step .. "/body/" .. path .. "/" .. node_step .. "." .. text_offset
 
-    local verified = PositionMap.translate_xpointer(map, xpointer)
+    local verified = translate_xpointer(db, max_pid, fragment_count, xpointer)
     if not verified or verified.long ~= long_position then
         return nil, "reverse position verification failed"
     end
-    return {
-        xpointer = xpointer,
-        eid = eid,
-        eid_offset = offset,
-        pid = verified.pid,
-        long = long_position,
-        percent = PositionMap.percent(map, verified.pid),
-    }
+    verified.xpointer = xpointer
+    return verified
+end
+
+function PositionMap.translate_xpointer(epub_path, xpointer)
+    return with_map(epub_path, translate_xpointer, xpointer)
+end
+
+function PositionMap.translate_native(epub_path, long_position)
+    return with_map(epub_path, translate_native, long_position)
 end
 PositionMap.encode_long = encode_long
 

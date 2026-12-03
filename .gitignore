@@ -3,3 +3,4 @@ build/
 build-cache/
 *.zip
 __pycache__/
+_jxr*.so

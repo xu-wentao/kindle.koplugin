@@ -29,7 +29,20 @@ describe("OpenFileExt real-path cache refresh", function()
         package.loaded["lua/open_file_ext"] = nil
         OpenFileExt = require("lua/open_file_ext")
         Trapper.wrap = function(_, fn)
-            return fn()
+            local co = coroutine.create(fn)
+            local ok, value = coroutine.resume(co)
+            assert.is_true(ok, value)
+            local polls = 0
+            while coroutine.status(co) ~= "dead" do
+                polls = polls + 1
+                assert.is_true(polls < 40, "preparation did not finish")
+                if type(value) == "number" then
+                    os.execute("sleep " .. tostring(value))
+                end
+                ok, value = coroutine.resume(co, true)
+                assert.is_true(ok, value)
+            end
+            return value
         end
         Trapper.info = function()
             return true
@@ -46,6 +59,60 @@ describe("OpenFileExt real-path cache refresh", function()
         Trapper.info = original_info
         Trapper.clear = original_clear
         UIManager.show = original_show
+    end)
+
+    it("shows section progress while preparing a stale cached EPUB", function()
+        local book = {
+            id = "book",
+            source_path = "/documents/book.kfx",
+            open_mode = "convert",
+            display_name = "Book",
+        }
+        local progress
+        local virtual_library = {
+            getBook = function()
+                return book
+            end,
+            refresh = function()
+                return { book }
+            end,
+            resolveBookPath = function(_, _, on_progress)
+                progress = on_progress
+                assert.is_true(on_progress(1, 4))
+                assert.is_true(on_progress("poll"))
+                return "/cache/book.epub"
+            end,
+            getBlockedReasonText = function()
+                return "blocked"
+            end,
+        }
+        local cache_manager = {
+            getCachePaths = function()
+                return "/cache/book.epub", "/cache/book.json"
+            end,
+            isFresh = function()
+                return false, "/cache/book.epub", "/cache/book.json"
+            end,
+        }
+        local shown, closed
+        UIManager.show = function(_, widget)
+            shown = widget
+        end
+        UIManager.close = function(_, widget)
+            closed = widget
+        end
+        UIManager.forceRePaint = function() end
+        filemanagerutil.openFile = function(_, path)
+            return path
+        end
+
+        OpenFileExt:init(virtual_library, cache_manager)
+        OpenFileExt:apply()
+        assert.equals("/cache/book.epub", filemanagerutil.openFile({}, "/cache/book.epub", nil, true))
+        assert.is_truthy(shown)
+        assert.equals(shown, closed)
+        assert.equals(4, shown.progress_max)
+        assert.is_function(progress)
     end)
 
     it("recreates a missing persisted cached EPUB before KOReader opens it", function()

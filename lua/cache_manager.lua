@@ -3,10 +3,12 @@ local lfs = require("libs/libkoreader-lfs")
 local logger = require("logger")
 local util = require("util")
 
+local PositionMap = require("lua/lib/position_map")
+
 local CacheManager = {}
 CacheManager.__index = CacheManager
 
-CacheManager.CONVERTER_VERSION = "5"
+CacheManager.CONVERTER_VERSION = "6"
 
 function CacheManager:new(helper_client)
     local instance = {
@@ -64,7 +66,7 @@ function CacheManager:readMetadata(meta_path)
         return nil
     end
 
-    return decoded
+    return type(decoded) == "table" and decoded or nil
 end
 
 local function getSourceSignature(book)
@@ -80,20 +82,22 @@ local function getSourceSignature(book)
     return nil, nil
 end
 
-function CacheManager:writeMetadata(meta_path, book)
+function CacheManager:writeMetadata(meta_path, source_mtime, source_size)
     local handle = io.open(meta_path, "wb")
     if not handle then
         return false, "failed to create cache metadata"
     end
 
-    local source_mtime, source_size = getSourceSignature(book)
-    handle:write(json.encode({
+    local written, write_error = handle:write(json.encode({
         converter_version = self.CONVERTER_VERSION,
         source_mtime = source_mtime,
         source_size = source_size,
     }))
-    handle:close()
-
+    local closed, close_error = handle:close()
+    if not written or not closed then
+        os.remove(meta_path)
+        return false, write_error or close_error or "failed to write cache metadata"
+    end
     return true
 end
 
@@ -105,7 +109,7 @@ function CacheManager:isFresh(book)
     end
     -- Sync translates positions in-process from the conversion-time map; a
     -- cached EPUB without one cannot support exact sync.
-    if not fileExists(epub_path:gsub("%.epub$", ".positions.json")) then
+    if not fileExists(PositionMap.sidecar_path(epub_path)) then
         logger.dbg("KindlePlugin: cache miss for", book.id, "(position map missing)")
         return false, epub_path, meta_path
     end
@@ -131,7 +135,7 @@ function CacheManager:isFresh(book)
     return true, epub_path, meta_path
 end
 
-function CacheManager:ensureCachedEpub(book)
+function CacheManager:ensureCachedEpub(book, on_progress)
     logger.info("KindlePlugin: ensuring cached EPUB for", book.id, "mode:", book.open_mode, "source:", book.source_path)
 
     local fresh, epub_path, meta_path = self:isFresh(book)
@@ -144,45 +148,56 @@ function CacheManager:ensureCachedEpub(book)
         return nil, "failed to create cache directory"
     end
 
+    local source_mtime, source_size = getSourceSignature(book)
+    if source_mtime == nil or source_size == nil then
+        return nil, "Kindle source file is unavailable"
+    end
+
+    -- The two helper outputs are published separately. Invalidate the old
+    -- metadata before either file can change, then mark the pair fresh at the end.
+    if fileExists(meta_path) then
+        local removed, remove_error = os.remove(meta_path)
+        if not removed then
+            return nil, remove_error or "failed to invalidate cache metadata"
+        end
+    end
+
     logger.info("KindlePlugin: preparing", book.source_path, "->", epub_path)
-    local result, err = self.helper_client:convert(book.source_path, epub_path)
+    local result, err = self.helper_client:convert(book.source_path, epub_path, on_progress)
     if not result then
         logger.warn("KindlePlugin: preparation failed:", err)
         return nil, err
     end
 
-    if result.ok ~= true then
-        -- JIT key extraction: if DRM-protected and no key, try extracting it
-        if result.code == "drm" and book.source_path then
-            logger.info("KindlePlugin: DRM key missing, attempting JIT extraction for", book.id)
-            local key_result, key_err = self.helper_client:extractBookKey(book.source_path)
-            if key_result and key_result.ok then
-                logger.info("KindlePlugin: JIT key extracted, retrying preparation")
-                -- Invalidate any stale cache
-                os.remove(epub_path)
-                os.remove(meta_path)
-                result, err = self.helper_client:convert(book.source_path, epub_path)
-                if result and result.ok then
-                    local ok, write_err = self:writeMetadata(meta_path, book)
-                    if not ok then
-                        return nil, write_err
-                    end
-                    logger.info("KindlePlugin: preparation succeeded after key extraction:", result.output_path or epub_path)
-                    return result.output_path or epub_path
-                end
-                logger.warn("KindlePlugin: preparation failed after key extraction:", result and result.code, result and result.message or err)
-                return nil, "drm_after_key_extraction"
-            end
-
+    if result.ok ~= true and result.code == "drm" then
+        logger.info("KindlePlugin: DRM key missing, attempting JIT extraction for", book.id)
+        local key_result, key_err = self.helper_client:extractBookKey(book.source_path)
+        if not key_result or not key_result.ok then
             logger.warn("KindlePlugin: JIT key extraction failed:", key_result and key_result.message or key_err or "unknown")
             return nil, key_result and key_result.code or "drm_key_extraction_failed"
         end
+        logger.info("KindlePlugin: JIT key extracted, retrying preparation")
+        result, err = self.helper_client:convert(book.source_path, epub_path, on_progress)
+        if not result or result.ok ~= true then
+            logger.warn("KindlePlugin: preparation failed after key extraction:", result and result.code, result and result.message or err)
+            return nil, "drm_after_key_extraction"
+        end
+    end
 
+    if result.ok ~= true then
         logger.warn("KindlePlugin: preparation error:", result.code, result.message)
         return nil, result.code or "conversion_failed"
     end
 
-    local ok, write_err = self:writeMetadata(meta_path, book)
+    local current_mtime, current_size = getSourceSignature(book)
+    if current_mtime ~= source_mtime or current_size ~= source_size then
+        return nil, "Kindle source changed during conversion"
+    end
+    if not fileExists(epub_path) or not fileExists(PositionMap.sidecar_path(epub_path)) then
+        return nil, "conversion output or position map is missing"
+    end
+
+    local ok, write_err = self:writeMetadata(meta_path, source_mtime, source_size)
     if not ok then
         return nil, write_err
     end
@@ -197,10 +212,11 @@ end
 
 function CacheManager:clearBookCache(book)
     local epub_path, meta_path = self:getCachePaths(book)
-    local position_path = epub_path:gsub("%.epub$", ".positions.json")
+    local position_path = PositionMap.sidecar_path(epub_path)
+    local legacy_position_path = epub_path:gsub("%.epub$", ".positions.json")
     logger.info("KindlePlugin: clearing cache for", book.id)
 
-    for _, path in ipairs({ epub_path, meta_path, position_path }) do
+    for _, path in ipairs({ meta_path, epub_path, position_path, legacy_position_path }) do
         if fileExists(path) then
             local ok, err = os.remove(path)
             if not ok then
@@ -217,7 +233,9 @@ function CacheManager:clearAllCache()
         return false, "failed to create cache directory"
     end
 
-    local handle = io.popen("find " .. util.shell_escape({ cache_dir }) .. " -maxdepth 1 -type f \\( -name '*.epub' -o -name '*.json' \\) -print")
+    local handle = io.popen(
+        "find " .. util.shell_escape({ cache_dir }) .. " -maxdepth 1 -type f \\( -name '*.epub' -o -name '*.json' -o -name '*.positions.sqlite' \\) -print"
+    )
     if not handle then
         return false, "failed to enumerate cache files"
     end

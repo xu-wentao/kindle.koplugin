@@ -1,6 +1,7 @@
 local BD = require("ui/bidi")
 local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
+local ProgressbarDialog = require("ui/widget/progressbardialog")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
 local filemanagerutil = require("apps/filemanager/filemanagerutil")
@@ -68,14 +69,58 @@ function OpenFileExt:prepareKnownKindlePath(file)
 
         local fresh, cache_path = self.cache_manager:isFresh(book)
         if not fresh or file ~= cache_path then
-            local resolved, err
-            Trapper:wrap(function()
-                local title = book.display_name or book.title or _("book")
-                Trapper:info(T(_("Preparing %1…\nThis may take a moment."), title))
-                resolved, err = self.virtual_library:resolveBookPath(book)
-                Trapper:clear()
-            end)
+            -- No nested Trapper:wrap here. openResolved already runs this inside
+            -- one coroutine; a second wrap would return before conversion
+            -- finished and the book would never open.
+            local title = book.display_name or book.title or _("book")
+            local stopped = false
+            local dialog = ProgressbarDialog:new({
+                title = T(_("Preparing %1"), title),
+                subtitle = _("Starting…"),
+                progress_max = 1,
+                refresh_time_seconds = 1,
+                dismiss_text = _("Stop preparing this book?"),
+                dismiss_callback = function()
+                    stopped = true
+                end,
+            })
+            local frame = dialog[1]
+            local group = frame and frame[1]
+            local subtitle_widget = group and group[2]
+            local function showProgress(done, total)
+                if stopped or dialog.stopped then
+                    return false
+                end
+                -- The helper polls between sections so a tap can abort before
+                -- the next PROGRESS line. "poll" is not a section update.
+                if done == "poll" then
+                    return true
+                end
+                if type(done) == "number" and type(total) == "number" and total > 0 then
+                    dialog.progress_max = total
+                    local label = T(_("Section %1 of %2"), done, total)
+                    dialog.subtitle = label
+                    if subtitle_widget and subtitle_widget.setText then
+                        subtitle_widget:setText(label)
+                    end
+                    -- reportProgress repaints at most once a second. Set the
+                    -- final percentage explicitly so the bar reaches the end.
+                    dialog:reportProgress(done)
+                    if done == total then
+                        dialog:redrawProgressbar()
+                    end
+                end
+                return true
+            end
+            UIManager:show(dialog)
+            UIManager:forceRePaint()
+            local resolved, err = self.virtual_library:resolveBookPath(book, showProgress)
+            dialog.dismiss_callback = nil
+            UIManager:close(dialog)
             if not resolved then
+                if stopped or err == "cancelled" then
+                    return nil
+                end
                 logger.warn("KindlePlugin: failed to refresh persisted Kindle path:", err or "unknown")
                 return nil,
                     self.virtual_library:getBlockedReasonText({
@@ -97,13 +142,19 @@ function OpenFileExt:apply()
     self.original_open_file = filemanagerutil.openFile
 
     local function openResolved(ui, file, caller_pre_callback)
-        local resolved, err = self:prepareKnownKindlePath(file)
-        if not resolved then
-            showFailure(err or _("Failed to prepare this book for reading."))
-            return
-        end
-        -- The confirmation, if any, has already happened at this point.
-        return self.original_open_file(ui, resolved, caller_pre_callback, true)
+        -- The coroutine yields while the converter runs. Trapper resumes it
+        -- after each paint, and only then do we open the prepared file. Code
+        -- after this wrap must not expect the book to be open yet.
+        return Trapper:wrap(function()
+            local resolved, err = self:prepareKnownKindlePath(file)
+            if not resolved then
+                if err then
+                    showFailure(err)
+                end
+                return
+            end
+            return self.original_open_file(ui, resolved, caller_pre_callback, true)
+        end)
     end
 
     filemanagerutil.openFile = function(ui, file, caller_pre_callback, no_dialog)

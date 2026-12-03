@@ -3,40 +3,6 @@
 require("busted.runner")()
 local helper = require("spec/test_helper")
 
--- Fixture: one converted EPUB with its conversion-time position map, plus a
--- KRDS .yjf sidecar next to a fake KFX source.
-local MAP = {
-    version = 1,
-    max_pid = 27200 + 16,
-    fragments = {
-        {
-            path = "OEBPS/one.xhtml",
-            elements = {
-                ["div"] = { a = 1, s = 0, l = {} },
-                ["div/p"] = { a = 2, s = 0, l = { 6, 10 } },
-                ["div/p/em"] = { a = 2, s = 6, l = { 5 } },
-                ["div/p[2]"] = { a = 1, s = 21, l = { 11 } },
-                ["p"] = { a = 3, s = 0, l = { 16 } },
-            },
-            anchors = {
-                { p = "div", eid = 1138, pid = 27100, t = 32, nodes = { { p = "div/p[2]", n = 1, c = 21, v = 11 } } },
-                {
-                    p = "div/p",
-                    eid = 1139,
-                    pid = 27115,
-                    t = 21,
-                    nodes = {
-                        { p = "div/p", n = 1, c = 0, v = 6 },
-                        { p = "div/p/em", n = 1, c = 6, v = 5 },
-                        { p = "div/p", n = 2, c = 11, v = 10 },
-                    },
-                },
-                { p = "p", eid = 1140, pid = 27200, t = 16, nodes = { { p = "p", n = 1, c = 0, v = 16 } } },
-            },
-        },
-    },
-}
-
 -- Byte-exact KRDS fixture with updated_lpr (timestamp 1000) and lpr
 -- (timestamp 1100) objects.
 local SIDECAR_HEX = "00000000001ab1260200000000000000010100000002"
@@ -64,7 +30,7 @@ describe("HelperClient", function()
     local client_opts
     local epub_path
     local kfx_path
-    local json = require("json")
+    local db_path
 
     setup(function()
         helper.setup_complete()
@@ -78,9 +44,8 @@ describe("HelperClient", function()
         os.remove(tmpdir)
         require("libs/libkoreader-lfs").mkdir(tmpdir)
         epub_path = tmpdir .. "/book.epub"
-        local map_file = io.open(tmpdir .. "/book.positions.json", "wb")
-        map_file:write(json.encode(MAP))
-        map_file:close()
+        db_path = tmpdir .. "/book.positions.sqlite"
+        helper.write_position_db(db_path)
 
         kfx_path = tmpdir .. "/book.kfx"
         local source = io.open(kfx_path, "wb")
@@ -92,9 +57,11 @@ describe("HelperClient", function()
     end)
 
     after_each(function()
-        os.remove(tmpdir .. "/book.positions.json")
+        os.remove(db_path)
         os.remove(tmpdir .. "/book.sdr/book.yjf")
+        os.remove(tmpdir .. "/book.sdr")
         os.remove(kfx_path)
+        os.remove(tmpdir)
     end)
 
     describe("initialization", function()
@@ -126,6 +93,52 @@ describe("HelperClient", function()
 
             assert.is_nil(result)
             assert.is_string(err)
+        end)
+
+        it("reports section progress before the helper exits", function()
+            local script = tmpdir .. "/progress-helper.sh"
+            local file = assert(io.open(script, "wb"))
+            file:write("#!/bin/sh\n")
+            file:write("sleep 0.3\n")
+            file:write("echo 'PROGRESS 1 2' >&2\n")
+            file:write("sleep 0.3\n")
+            file:write("echo 'PROGRESS 2 2' >&2\n")
+            file:write("printf '%s\n' '{\"ok\":true}'\n")
+            file:close()
+            os.execute("chmod +x " .. script)
+
+            local seen = {}
+            local finished = false
+            local client = HelperClient:new({ binary_path = script })
+            local co = coroutine.create(function()
+                local result, err = client:_run({ script, "convert" }, function(done, total)
+                    if done == "poll" then
+                        return not finished
+                    end
+                    table.insert(seen, { done, total })
+                    return true
+                end)
+                return result, err
+            end)
+
+            local ok, delay_or_result, err = coroutine.resume(co)
+            assert.is_true(ok, delay_or_result)
+            local polls = 0
+            while coroutine.status(co) ~= "dead" do
+                polls = polls + 1
+                assert.is_true(polls < 40, "progress helper did not finish")
+                assert.is_number(delay_or_result)
+                os.execute("sleep " .. tostring(delay_or_result))
+                ok, delay_or_result, err = coroutine.resume(co, true)
+                assert.is_true(ok, delay_or_result)
+            end
+
+            assert.is_table(delay_or_result)
+            assert.is_true(delay_or_result.ok)
+            assert.is_nil(err)
+            assert.same({ { 1, 2 }, { 2, 2 } }, seen)
+            assert.is_true(polls >= 1)
+            os.remove(script)
         end)
     end)
 
