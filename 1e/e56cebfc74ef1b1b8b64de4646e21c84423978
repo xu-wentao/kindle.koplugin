@@ -1,0 +1,25 @@
+lua/filechooser_ext.lua
+  s_3700c3320ae7de::t_44aa04453cbe14 2,4,40,43,188-201
+lua/helper_client.lua
+  s_3700c3320ae7de::t_a682b65250af9f 589-620
+python/kindle_helper.py
+  s_3700c3320ae7de::t_551e8e5b1fc426 13-15,320-381,409-416,428
+python/tests/test_send_to_kindle.py
+  s_3700c3320ae7de::t_4982a149ccd81d 1-67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.14",
+  "base_commit_sha": "1ee56cebfc74ef1b1b8b64de4646e21c84423978",
+  "prompts": {},
+  "sessions": {
+    "s_3700c3320ae7de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "798c81ac-9917-4889-9c1e-29640aa25877",
+        "model": "unknown"
+      },
+      "human_author": "xuwentao <cutenear1993@yahoo.com>"
+    }
+  }
+}
